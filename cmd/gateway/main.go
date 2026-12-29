@@ -1,9 +1,11 @@
 // Command gateway is what listeners talk to: the station list and the HLS
-// files the worker writes.
+// files the worker writes. It tells the worker which stations have listeners.
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -16,11 +18,13 @@ import (
 	"github.com/digitallyborn-radio/stream-services/internal/stream"
 )
 
-// A live playlist is rewritten every segment. One older than this has stopped.
-const staleAfter = 30 * time.Second
+// How long a listener's request waits for a station to start. Players give up
+// on a request after about 10 seconds, and it is better to answer first: the
+// station carries on starting, and their next try finds it playing.
+const startTimeout = 8 * time.Second
 
 func main() {
-	handler := newHandler(env("STATIONS_FILE", "/config/stations.json"), env("HLS_ROOT", "/hls"))
+	handler := newHandler(env("STATIONS_FILE", "/config/stations.json"), env("HLS_ROOT", "/hls"), env("WORKER_URL", "http://worker:8081"))
 	addr := env("LISTEN_ADDR", ":8080")
 	slog.Info("gateway listening", "addr", addr)
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
@@ -29,15 +33,16 @@ func main() {
 }
 
 type stationInfo struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// OnAir means a listener can tune in. The stream may not be running yet.
 	OnAir     bool   `json:"on_air"`
 	StreamURL string `json:"stream_url"`
 }
 
 var segmentFile = regexp.MustCompile(`^segment_\d+\.ts$`)
 
-func newHandler(stationsFile, hlsRoot string) http.Handler {
+func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -51,12 +56,16 @@ func newHandler(stationsFile, hlsRoot string) http.Handler {
 		if !ok {
 			return
 		}
+		onAir, err := onAir(r.Context(), workerURL)
+		if err != nil {
+			slog.Error("asking the worker which stations are on air", "error", err)
+		}
 		list := []stationInfo{}
 		for _, s := range stations {
 			list = append(list, stationInfo{
 				ID:        s.ID,
 				Name:      s.Name,
-				OnAir:     onAir(filepath.Join(hlsRoot, s.ID, stream.PlaylistFile)),
+				OnAir:     onAir[s.ID],
 				StreamURL: "/hls/" + s.ID + "/" + stream.PlaylistFile,
 			})
 		}
@@ -85,6 +94,19 @@ func newHandler(stationsFile, hlsRoot string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		// Players fetch the playlist again for every segment, so these requests
+		// are what shows that someone is listening.
+		if file == stream.PlaylistFile {
+			// A playlist that is still fresh rides out a short interruption,
+			// such as an encoder restarting.
+			err := listen(r.Context(), workerURL, id)
+			if err != nil && !stream.Fresh(filepath.Join(hlsRoot, id)) {
+				slog.Warn("station can't be played", "station", id, "error", err)
+				w.Header().Set("Retry-After", "2")
+				http.Error(w, "station is not on air", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		http.ServeFile(w, r, filepath.Join(hlsRoot, id, file))
 	})
 
@@ -105,9 +127,44 @@ func load(w http.ResponseWriter, path string) ([]station.Station, bool) {
 	return stations, true
 }
 
-func onAir(playlist string) bool {
-	info, err := os.Stat(playlist)
-	return err == nil && time.Since(info.ModTime()) < staleAfter
+// onAir returns the stations that can be played.
+func onAir(ctx context.Context, workerURL string) (map[string]bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	response, err := call(ctx, http.MethodGet, workerURL+"/on-air")
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	var stations map[string]bool
+	return stations, json.NewDecoder(response.Body).Decode(&stations)
+}
+
+// listen reports a listener to the worker and returns once the station plays.
+func listen(ctx context.Context, workerURL, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	response, err := call(ctx, http.MethodPost, workerURL+"/listen/"+id)
+	if err != nil {
+		return err
+	}
+	return response.Body.Close()
+}
+
+func call(ctx context.Context, method, url string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode >= 300 {
+		response.Body.Close()
+		return nil, fmt.Errorf("worker answered %s", response.Status)
+	}
+	return response, nil
 }
 
 func env(name, fallback string) string {

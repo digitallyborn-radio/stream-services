@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -34,7 +35,21 @@ func TestGateway(t *testing.T) {
 	if err := os.Chtimes(stale, old, old); err != nil {
 		t.Fatal(err)
 	}
-	handler := newHandler(config, filepath.Join(root, "hls"))
+
+	var listened []string
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /on-air":
+			w.Write([]byte(`{"live":true,"stopped":false}`))
+		case "POST /listen/live":
+			listened = append(listened, "live")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.Error(w, "not on air", http.StatusServiceUnavailable)
+		}
+	}))
+	defer worker.Close()
+	handler := newHandler(config, filepath.Join(root, "hls"), worker.URL)
 
 	for _, tc := range []struct {
 		path string
@@ -47,6 +62,7 @@ func TestGateway(t *testing.T) {
 		{"/hls/live/segment_00001.ts", 200, "audio"},
 		{"/hls/live/segment_00009.ts", 404, ""},
 		{"/hls/live/notes.txt", 404, ""},
+		{"/hls/stopped/stream.m3u8", 503, ""},
 		{"/hls/off/stream.m3u8", 404, ""},
 		{"/hls/live/..%2f..%2fstations.json", 404, ""},
 	} {
@@ -55,5 +71,20 @@ func TestGateway(t *testing.T) {
 		if w.Code != tc.code || (tc.body != "" && strings.TrimSpace(w.Body.String()) != tc.body) {
 			t.Errorf("GET %s: got %d %s", tc.path, w.Code, w.Body)
 		}
+	}
+	if len(listened) != 1 {
+		t.Errorf("reported %d listeners, want only the one who fetched the playlist", len(listened))
+	}
+
+	worker.Close()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/stations", nil))
+	if w.Code != 200 || strings.Contains(w.Body.String(), `"on_air":true`) {
+		t.Errorf("without a worker: got %d %s, want every station off air", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/hls/live/stream.m3u8", nil))
+	if w.Code != 200 {
+		t.Errorf("a fresh playlist without a worker: got %d, want it served", w.Code)
 	}
 }

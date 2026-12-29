@@ -8,6 +8,7 @@ services:
     restart: unless-stopped
     environment:
       HLS_SEGMENT_SECONDS: ${HLS_SEGMENT_SECONDS:-6}
+      IDLE_AFTER_SECONDS: ${IDLE_AFTER_SECONDS:-60}
     volumes:
       - music:/tracks:ro
       # The directory, not the file: editors replace files, and a single-file

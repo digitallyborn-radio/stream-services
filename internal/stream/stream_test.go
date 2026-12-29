@@ -5,10 +5,13 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/digitallyborn-radio/stream-services/internal/schedule"
 )
 
 func TestPCMBytes(t *testing.T) {
@@ -78,5 +81,69 @@ func TestPlayFillsTheSlotExactly(t *testing.T) {
 				t.Errorf("%d audible bytes, want about %d", audible, pcmBytes(tc.audible))
 			}
 		})
+	}
+}
+
+func TestColdStartKeepsToTheClock(t *testing.T) {
+	epoch := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var previous int64
+	for _, elapsed := range []time.Duration{0, 5 * time.Second, 20 * time.Second, time.Hour, time.Hour + 5*time.Second, 9000*time.Hour + 1234*time.Millisecond} {
+		now := epoch.Add(elapsed)
+		got := coldStart(epoch, now, 6)
+		if !got.position.Add(got.burst).Equal(now) {
+			t.Errorf("after %v: position %v plus burst %v isn't now", elapsed, got.position, got.burst)
+		}
+		if want := epoch.Add(time.Duration(got.segment) * 6 * time.Second); !got.position.Equal(want) {
+			t.Errorf("after %v: segment %d starts at %v, want %v", elapsed, got.segment, got.position, want)
+		}
+		if elapsed > time.Minute && (got.burst < 18*time.Second || got.burst >= 24*time.Second) {
+			t.Errorf("after %v: burst of %v, want three whole segments", elapsed, got.burst)
+		}
+		if got.segment < previous {
+			t.Errorf("after %v: segment numbers went back from %d to %d", elapsed, previous, got.segment)
+		}
+		previous = got.segment
+	}
+}
+
+func TestRunIsPlayableQuickly(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir, out := t.TempDir(), t.TempDir()
+	if msg, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=60", filepath.Join(dir, "tone.flac")).CombinedOutput(); err != nil {
+		t.Fatalf("making test track: %v\n%s", err, msg)
+	}
+	playlist, err := schedule.New("test", []schedule.Track{{Path: "tone.flac", Duration: time.Minute}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Left over from a stream that ended long ago.
+	old := filepath.Join(out, "segment_00001.ts")
+	if err := os.WriteFile(old, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ready := false
+	Run(ctx, slog.New(slog.DiscardHandler), playlist, Config{
+		Epoch: time.Now().Add(-time.Hour), TracksDir: dir, OutputDir: out, SegmentSeconds: 6,
+		Ready: func() { ready = true; cancel() },
+	})
+	if !ready {
+		t.Fatal("no playable stream within 5 seconds, less than one segment")
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("segment from an earlier stream is still there")
+	}
+	if !Fresh(out) {
+		t.Error("playlist isn't fresh")
+	}
+	if err := Clear(out); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(out); len(left) != 0 {
+		t.Errorf("Clear left %v", left)
 	}
 }

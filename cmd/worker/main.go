@@ -1,10 +1,11 @@
-// Command worker streams every enabled station, starting and stopping them as
-// the station file changes.
+// Command worker keeps every enabled station ready to play and streams the ones
+// that have listeners. Stations come and go as the station file changes.
 package main
 
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -30,6 +31,8 @@ type worker struct {
 	hlsRoot        string
 	cacheDir       string
 	segmentSeconds int
+	idleAfter      time.Duration
+	channels       *channels
 }
 
 func main() {
@@ -38,14 +41,29 @@ func main() {
 		slog.Error("HLS_SEGMENT_SECONDS must be a positive whole number")
 		os.Exit(1)
 	}
+	idleSeconds, err := strconv.Atoi(env("IDLE_AFTER_SECONDS", "60"))
+	if err != nil || idleSeconds < 4*segmentSeconds {
+		// Players only check in about once per segment.
+		slog.Error("IDLE_AFTER_SECONDS must be a whole number, at least four segments long")
+		os.Exit(1)
+	}
 	w := worker{
 		tracksRoot:     env("TRACKS_ROOT", "/tracks"),
 		hlsRoot:        env("HLS_ROOT", "/hls"),
 		cacheDir:       env("CACHE_DIR", "/cache"),
 		segmentSeconds: segmentSeconds,
+		idleAfter:      time.Duration(idleSeconds) * time.Second,
+		channels:       newChannels(),
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// Only the gateway talks to this. It isn't published outside the stack.
+	server := &http.Server{Addr: env("LISTEN_ADDR", ":8081"), Handler: w.channels.handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		slog.Error("control server stopped", "error", server.ListenAndServe())
+		os.Exit(1)
+	}()
 	w.supervise(ctx, env("STATIONS_FILE", "/config/stations.json"))
 }
 
@@ -86,9 +104,10 @@ func (w worker) reconcile(ctx context.Context, stations map[string]running, list
 	}
 	for id, r := range stations {
 		if s, ok := want[id]; !ok || s != r.station {
+			w.channels.remove(id)
 			r.stop()
 			delete(stations, id)
-			slog.Info("station off air", "station", id)
+			slog.Info("station removed", "station", id)
 		}
 	}
 	for id, s := range want {
@@ -97,26 +116,46 @@ func (w worker) reconcile(ctx context.Context, stations map[string]running, list
 		}
 		stationCtx, cancel := context.WithCancel(ctx)
 		var done sync.WaitGroup
-		done.Go(func() { w.run(stationCtx, s) })
+		ch := w.channels.add(id, filepath.Join(w.hlsRoot, id))
+		done.Go(func() { w.run(stationCtx, s, ch) })
 		stations[id] = running{s, func() { cancel(); done.Wait() }}
-		slog.Info("station starting", "station", id)
+		slog.Info("station added", "station", id)
 	}
 }
 
-// run keeps one station on air until ctx is canceled.
-func (w worker) run(ctx context.Context, s station.Station) {
+// run keeps one station available until ctx is canceled: it reads the library
+// once, then streams whenever there are listeners.
+func (w worker) run(ctx context.Context, s station.Station, ch *channel) {
 	log := slog.With("station", s.ID)
+	var playlist *schedule.Playlist
 	delay := retryDelay
 	for {
 		started := time.Now()
-		err := w.stream(ctx, log, s)
+		var err error
+		if playlist == nil {
+			playlist, err = w.load(ctx, log, s)
+		}
+		if err == nil {
+			ch.setAvailable(true)
+			if !ch.awaitListener(ctx, w.idleAfter) {
+				return
+			}
+			started = time.Now()
+			err = w.stream(ctx, log, s, playlist, ch)
+		}
 		if ctx.Err() != nil {
 			return
 		}
+		if err == nil {
+			delay = retryDelay
+			continue
+		}
+
+		ch.setAvailable(false)
 		if time.Since(started) > maxRetryDelay {
 			delay = retryDelay
 		}
-		log.Error("stream stopped, restarting at the current position", "error", err, "in", delay)
+		log.Error("station failed, trying again", "error", err, "in", delay)
 		select {
 		case <-ctx.Done():
 			return
@@ -126,23 +165,53 @@ func (w worker) run(ctx context.Context, s station.Station) {
 	}
 }
 
-func (w worker) stream(ctx context.Context, log *slog.Logger, s station.Station) error {
-	dir := filepath.Join(w.tracksRoot, s.TracksDir)
-	tracks, err := library.Scan(ctx, log, dir, filepath.Join(w.cacheDir, s.ID+".json"))
+func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station) (*schedule.Playlist, error) {
+	tracks, err := library.Scan(ctx, log, filepath.Join(w.tracksRoot, s.TracksDir), filepath.Join(w.cacheDir, s.ID+".json"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	playlist, err := schedule.New(s.ID, tracks)
 	if err != nil {
+		return nil, err
+	}
+	log.Info("ready for listeners", "tracks", playlist.Len(), "loop", playlist.Total().Round(time.Second))
+	return playlist, nil
+}
+
+// stream returns nil when it stopped because nobody was listening.
+func (w worker) stream(ctx context.Context, log *slog.Logger, s station.Station, playlist *schedule.Playlist, ch *channel) error {
+	streamCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	started := time.Now()
+	log.Info("listener tuned in, starting stream")
+	ch.starting()
+	var watcher sync.WaitGroup
+	idle := false
+	watcher.Go(func() {
+		if idle = ch.awaitIdle(streamCtx, w.idleAfter); idle {
+			stop()
+		}
+	})
+
+	dir := filepath.Join(w.hlsRoot, s.ID)
+	err := stream.Run(streamCtx, log, playlist, stream.Config{
+		Epoch:          s.Epoch,
+		TracksDir:      filepath.Join(w.tracksRoot, s.TracksDir),
+		OutputDir:      dir,
+		SegmentSeconds: w.segmentSeconds,
+		Ready: func() {
+			ch.ready()
+			log.Info("on air", "after", time.Since(started).Round(time.Millisecond))
+		},
+	})
+	stop()
+	watcher.Wait()
+	ch.stopped()
+	if !idle {
 		return err
 	}
-	log.Info("on air", "tracks", playlist.Len(), "loop", playlist.Total().Round(time.Second))
-	return stream.Run(ctx, log, playlist, stream.Config{
-		Epoch:          s.Epoch,
-		TracksDir:      dir,
-		OutputDir:      filepath.Join(w.hlsRoot, s.ID),
-		SegmentSeconds: w.segmentSeconds,
-	})
+	log.Info("no listeners, stream stopped", "ran_for", time.Since(started).Round(time.Second))
+	return stream.Clear(dir)
 }
 
 func env(name, fallback string) string {

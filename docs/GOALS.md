@@ -9,6 +9,7 @@ Scope comes from Stage 1 in `BETA-ROADMAP.md` (`internal-docs` repo): several st
 - Libraries with mixed formats
 - Dead-air detection in the logs
 - Repeat limits: an hour between tracks by the same artist or from the same album
+- Scale to zero: a station's encoder runs only while someone is listening
 - Station list and streams for `listener-web`
 
 ## Stage 1, not built yet
@@ -16,7 +17,6 @@ Scope comes from Stage 1 in `BETA-ROADMAP.md` (`internal-docs` repo): several st
 - **Ad breaks.** House ads placed at slots the schedule defines. An ad is another piece of audio decoded into the same encoder, so it fits where `stream.Run` moves to the next track. The slots have to be part of the schedule's timing, or position stops being a function of the clock.
 - **Strict playback rules.** The repeat limits are for better listening and give way on small stations. Statutory licensing would need the performance complement as a hard rule, including for tracks whose tags don't name an artist.
 - **Now playing.** The current track only.
-- **Scale to zero.** Run a station's encoder only while someone is listening. The schedule already allows it; the gateway needs to count listeners and signal the worker.
 - **Alerting on dead air**, beyond a log line.
 
 ## Rules every feature has to respect

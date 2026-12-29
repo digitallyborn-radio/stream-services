@@ -1,4 +1,5 @@
-FROM golang:1.27-alpine AS build
+# The same Alpine release as the final image, so the tests run its ffmpeg.
+FROM golang:1.27-alpine3.23 AS build
 WORKDIR /src
 COPY go.mod ./
 COPY cmd ./cmd
