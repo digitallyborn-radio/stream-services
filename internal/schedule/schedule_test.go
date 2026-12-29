@@ -19,7 +19,7 @@ func playlist(t *testing.T, id string, tracks ...Track) *Playlist {
 }
 
 func TestAt(t *testing.T) {
-	p := playlist(t, "s", Track{"a", 10 * time.Second}, Track{"b", 20 * time.Second}, Track{"c", 30 * time.Second})
+	p := playlist(t, "s", Track{Path: "a", Duration: 10 * time.Second}, Track{Path: "b", Duration: 20 * time.Second}, Track{Path: "c", Duration: 30 * time.Second})
 	d0, d1 := p.Track(0).Duration, p.Track(1).Duration
 
 	for _, tc := range []struct {
@@ -48,7 +48,7 @@ func TestAt(t *testing.T) {
 func TestOrderIsStableAndPerStation(t *testing.T) {
 	var tracks []Track
 	for i := range 20 {
-		tracks = append(tracks, Track{fmt.Sprintf("album/%02d.flac", i), time.Minute})
+		tracks = append(tracks, Track{Path: fmt.Sprintf("album/%02d.flac", i), Duration: time.Minute})
 	}
 	reversed := slices.Clone(tracks)
 	slices.Reverse(reversed)
@@ -73,7 +73,7 @@ func TestOrderIsStableAndPerStation(t *testing.T) {
 }
 
 func TestNewNeedsAPlayableTrack(t *testing.T) {
-	if _, err := New("s", []Track{{"empty", 0}}); err == nil {
+	if _, err := New("s", []Track{{Path: "empty"}}); err == nil {
 		t.Error("accepted a playlist with no playable tracks")
 	}
 }

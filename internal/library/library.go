@@ -2,6 +2,7 @@
 package library
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,16 +29,24 @@ var audioExtensions = map[string]bool{
 // worth overlapping.
 const parallelProbes = 8
 
-// measured is a remembered duration, valid while the file is unchanged.
+// measured is what's remembered about a file, valid while it is unchanged.
 type measured struct {
 	Size     int64
 	Modified time.Time
 	Duration time.Duration
+	// Tags is nil in entries written before tags were read. Those files are
+	// probed again.
+	Tags *tags
+}
+
+type tags struct {
+	Artist string
+	Album  string
 }
 
 // Scan returns every audio file under dir, with paths relative to it.
-// Unreadable tracks are logged and left out. Durations are remembered in
-// cacheFile so that only new and changed files are probed next time.
+// Unreadable tracks are logged and left out. Durations and tags are remembered
+// in cacheFile so that only new and changed files are probed next time.
 func Scan(ctx context.Context, log *slog.Logger, dir, cacheFile string) ([]schedule.Track, error) {
 	paths, err := find(dir)
 	if err != nil {
@@ -83,7 +92,12 @@ func Scan(ctx context.Context, log *slog.Logger, dir, cacheFile string) ([]sched
 
 	var tracks []schedule.Track
 	for path, m := range fresh {
-		tracks = append(tracks, schedule.Track{Path: path, Duration: m.Duration})
+		tracks = append(tracks, schedule.Track{
+			Path:     path,
+			Duration: m.Duration,
+			Artist:   m.Tags.Artist,
+			Album:    m.Tags.Album,
+		})
 	}
 	return tracks, nil
 }
@@ -93,11 +107,11 @@ func measure(ctx context.Context, path string, known measured) (measured, error)
 	if err != nil {
 		return measured{}, err
 	}
-	if known.Duration > 0 && known.Size == info.Size() && known.Modified.Equal(info.ModTime()) {
+	if known.Duration > 0 && known.Tags != nil && known.Size == info.Size() && known.Modified.Equal(info.ModTime()) {
 		return known, nil
 	}
-	duration, err := probe(ctx, path)
-	return measured{info.Size(), info.ModTime(), duration}, err
+	duration, tags, err := probe(ctx, path)
+	return measured{info.Size(), info.ModTime(), duration, &tags}, err
 }
 
 // The cache only saves time, so problems with it are logged, not returned.
@@ -111,7 +125,7 @@ func readCache(log *slog.Logger, file string) map[string]measured {
 		err = json.Unmarshal(raw, &known)
 	}
 	if err != nil {
-		log.Warn("ignoring remembered durations", "error", err)
+		log.Warn("ignoring remembered tracks", "error", err)
 		return make(map[string]measured)
 	}
 	return known
@@ -126,7 +140,7 @@ func writeCache(log *slog.Logger, file string, known map[string]measured) {
 		err = os.Rename(file+".tmp", file)
 	}
 	if err != nil {
-		log.Warn("can't remember durations", "error", err)
+		log.Warn("can't remember tracks", "error", err)
 	}
 }
 
@@ -160,19 +174,47 @@ func find(dir string) ([]string, error) {
 	return paths, nil
 }
 
-func probe(ctx context.Context, path string) (time.Duration, error) {
+func probe(ctx context.Context, path string) (time.Duration, tags, error) {
 	out, err := exec.CommandContext(ctx, "ffprobe",
 		"-v", "error",
-		"-show_entries", "format=duration",
-		"-of", "default=noprint_wrappers=1:nokey=1",
+		"-show_entries", "format=duration:format_tags:stream_tags",
+		"-of", "json",
 		path,
 	).Output()
 	if err != nil {
-		return 0, fmt.Errorf("ffprobe: %w", err)
+		return 0, tags{}, fmt.Errorf("ffprobe: %w", err)
 	}
-	seconds, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	type tagged struct {
+		Tags map[string]string `json:"tags"`
+	}
+	var info struct {
+		Format struct {
+			tagged
+			Duration string `json:"duration"`
+		} `json:"format"`
+		Streams []tagged `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &info); err != nil {
+		return 0, tags{}, fmt.Errorf("reading ffprobe output: %w", err)
+	}
+	seconds, err := strconv.ParseFloat(info.Format.Duration, 64)
 	if err != nil {
-		return 0, fmt.Errorf("ffprobe reported no duration: %w", err)
+		return 0, tags{}, fmt.Errorf("ffprobe reported no duration: %w", err)
 	}
-	return time.Duration(seconds * float64(time.Second)), nil
+
+	// Ogg files keep their tags on the stream, everything else on the file.
+	// The case of tag names varies by format.
+	var found tags
+	for _, source := range append([]tagged{info.Format.tagged}, info.Streams...) {
+		for name, value := range source.Tags {
+			value = strings.TrimSpace(value)
+			switch strings.ToLower(name) {
+			case "artist":
+				found.Artist = cmp.Or(found.Artist, value)
+			case "album":
+				found.Album = cmp.Or(found.Album, value)
+			}
+		}
+	}
+	return time.Duration(seconds * float64(time.Second)), found, nil
 }

@@ -31,12 +31,19 @@ Then open `http://localhost:8099/hls/<station id>/stream.m3u8` in an HLS player 
 | `epoch` | When the station's schedule began. Playback position is measured from it |
 | `disabled` | Optional. `true` takes the station off air |
 
-Tracks are read when a station starts. The first scan of a large library takes a few minutes; after that, durations are remembered and only new or changed files are measured. After changing its files, run `docker compose restart worker`. Adding or removing tracks changes the loop, so the station's position jumps.
+Tracks are read when a station starts. The first scan of a large library can take 20 minutes, and the station is off air until it finishes. After that, durations and tags are remembered and only new or changed files are read. After changing its files, run `docker compose restart worker`. Adding, removing or retagging tracks changes the loop, so the station's position jumps.
+
+## Repeat limits
+
+After a track, a station waits at least an hour before playing the same artist or the same album again. The limits are constants in `internal/schedule/spacing.go`.
+
+- **Small or single-artist stations** can't wait that long, so an artist or album that fills much of a station gets a shorter wait: at most half of what perfectly even spacing would allow. A single-artist station has no artist limit and still mixes its albums.
+- **Artist and album come from the files' tags.** Spelling differences such as "10 CC" and "10cc" are ignored, and "feat." guests don't count. Tracks with no tag, or tagged "Various Artists", aren't limited by artist.
 
 ## How it works
 
-1. `internal/library` finds the station's audio files and measures them.
-2. `internal/schedule` works out the track and position from the clock, the epoch and a shuffle that is the same in every process. A restarted worker rejoins where the broadcast would have been.
+1. `internal/library` finds the station's audio files and reads their durations and tags.
+2. `internal/schedule` works out the track and position from the clock, the epoch and a shuffle that is the same in every process. The repeat limits are part of that shuffle. A restarted worker rejoins where the broadcast would have been.
 3. `internal/stream` decodes each track separately to one PCM format and feeds a single HLS encoder. Each track fills exactly its scheduled time, so the stream can't drift from the schedule. It also logs an error when a station has been silent for 30 seconds.
 
 ## Test

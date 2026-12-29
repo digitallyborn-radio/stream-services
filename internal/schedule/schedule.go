@@ -19,6 +19,9 @@ type Track struct {
 	// doesn't depend on where the library is mounted.
 	Path     string
 	Duration time.Duration
+	// Artist and Album come from the file's tags and are empty if it has none.
+	Artist string
+	Album  string
 }
 
 // Playlist is a station's looping track order.
@@ -27,8 +30,9 @@ type Playlist struct {
 	total  time.Duration
 }
 
-// New orders tracks by a hash of the station and path. The order looks
-// shuffled and differs per station, but every process computes the same one.
+// New orders tracks by a hash of the station and path, then moves some so that
+// artists and albums don't repeat too soon. The order looks shuffled and differs
+// per station, but every process computes the same one.
 func New(stationID string, tracks []Track) (*Playlist, error) {
 	p := &Playlist{}
 	for _, t := range tracks {
@@ -47,6 +51,7 @@ func New(stationID string, tracks []Track) (*Playlist, error) {
 			cmp.Compare(a.Path, b.Path),
 		)
 	})
+	p.tracks = spread(p.tracks)
 	return p, nil
 }
 

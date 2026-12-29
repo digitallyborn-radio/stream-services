@@ -35,6 +35,50 @@ func TestFindSkipsNonTracks(t *testing.T) {
 	}
 }
 
+func TestScanReadsTags(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	// These formats store tags in different places and cases.
+	for _, name := range []string{"a.mp3", "a.flac", "a.ogg", "a.m4a"} {
+		dir := t.TempDir()
+		cmd := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1",
+			"-metadata", "artist=Some Artist", "-metadata", "album=Some Album", filepath.Join(dir, name))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: making test track: %v\n%s", name, err, out)
+		}
+		cache := filepath.Join(t.TempDir(), "s.json")
+		for _, source := range []string{"file", "cache"} {
+			tracks, err := Scan(context.Background(), slog.New(slog.DiscardHandler), dir, cache)
+			if err != nil || len(tracks) != 1 {
+				t.Fatalf("%s: got %v, %v, want one track", name, tracks, err)
+			}
+			if got := tracks[0]; got.Artist != "Some Artist" || got.Album != "Some Album" {
+				t.Errorf("%s from %s: got artist %q, album %q", name, source, got.Artist, got.Album)
+			}
+		}
+	}
+}
+
+func TestScanProbesEntriesWithoutTagsAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.mp3")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := measured{Size: 0, Modified: info.ModTime(), Duration: time.Minute}
+	if _, err := measure(context.Background(), path, old); err == nil {
+		t.Error("used an entry from before tags were read")
+	}
+	old.Tags = &tags{}
+	if _, err := measure(context.Background(), path, old); err != nil {
+		t.Errorf("untagged but known track probed again: %v", err)
+	}
+}
+
 func TestScanRemembersUnchangedTracks(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
