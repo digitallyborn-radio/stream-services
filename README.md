@@ -27,11 +27,63 @@ Then open `http://localhost:8099/hls/<station id>/stream.m3u8` in an HLS player 
 |---|---|
 | `id` | Lowercase letters, digits and hyphens. Used in URLs, and it determines the shuffle order |
 | `name` | What listeners see |
-| `tracks_dir` | Folder inside the music library, scanned recursively. `.` is the whole library |
+| `tracks_dir` | Folder inside the music library, scanned recursively. `.` is the whole library, and the default for a station with `include` rules |
+| `include` | Optional. Rules for what to play, see below. Without them the station plays the whole folder |
+| `exclude` | Optional. Rules for what to leave out. They win over `include` |
 | `epoch` | When the station's schedule began. Playback position is measured from it |
 | `disabled` | Optional. `true` takes the station off air |
 
-Tracks are read when a station starts. The first scan of a large library can take 20 minutes, and the station is off air until it finishes. After that, durations and tags are remembered and only new or changed files are read. After changing its files, run `docker compose restart worker`. Adding, removing or retagging tracks changes the loop, so the station's position jumps.
+### Genre and custom stations
+
+`include` and `exclude` are lists of rules. A track matches a rule if it matches **every** field in it, and a field if it matches **any** of its values. A station plays the tracks that match at least one `include` rule and no `exclude` rule.
+
+| Rule field | Matches |
+|---|---|
+| `genre` | Any of the genres in the file's tag. "Hip-Hop/Rap" counts as both Hip-Hop and Rap. The whole name has to match: "Rock" doesn't find "Indie Rock" |
+| `artist` | The artist, with or without guests ("feat.") |
+| `album`, `title` | The album or the track title |
+| `from_year`, `to_year` | The year in the tags, inclusive. The original release year is used if the file has one |
+| `path` | A file, or a folder and everything in it, relative to `tracks_dir` |
+
+Names ignore case, spaces and punctuation, so "hip hop" finds "Hip-Hop". A genre station:
+
+```json
+{
+  "id": "jazz",
+  "name": "Jazz",
+  "epoch": "2026-01-01T00:00:00Z",
+  "include": [{ "genre": ["Jazz", "Bebop"] }]
+}
+```
+
+A custom one, with everything by two artists, 80s New Wave and one hand-picked track, but no live album:
+
+```json
+{
+  "id": "night-drive",
+  "name": "Night Drive",
+  "epoch": "2026-01-01T00:00:00Z",
+  "include": [
+    { "artist": ["LCD Soundsystem", "Kraftwerk"] },
+    { "genre": ["New Wave"], "from_year": 1980, "to_year": 1989 },
+    { "artist": ["Queens of the Stone Age"], "title": ["I Sat by the Ocean"] }
+  ],
+  "exclude": [{ "album": ["The Long Goodbye"] }]
+}
+```
+
+Two commands help with writing rules. They answer from the worker's last scan, so they take a second:
+
+```
+docker compose exec worker catalog genres   # every genre and how many tracks it has
+docker compose exec worker catalog check    # what each station would play, and rules that match nothing
+```
+
+`check` also takes the path of a draft, such as `/config/draft.json` for `config/draft.json`. Check a draft before replacing `stations.json`: while that file has a mistake in it, such as invalid JSON or a misspelled field, the gateway answers 503 for every station.
+
+### Scanning
+
+Tracks are read when a station starts. The first scan of a large library can take 20 minutes, and the stations that need it are off air until it finishes. After that, durations and tags are remembered and only new or changed files are read. Stations with the same `tracks_dir` share a scan for 10 minutes. After changing music files, run `docker compose restart worker`. Adding, removing or retagging tracks, or changing a station's rules, changes the loop, so the station's position jumps.
 
 ## Streaming on demand
 
@@ -57,7 +109,7 @@ After a track, a station waits at least an hour before playing the same artist o
 
 ## How it works
 
-1. `internal/library` finds the station's audio files and reads their durations and tags.
+1. `internal/library` finds the audio files in the station's folder, reads their durations and tags, and picks the ones its rules allow.
 2. `internal/schedule` works out the track and position from the clock, the epoch and a shuffle that is the same in every process. The repeat limits are part of that shuffle. A restarted worker rejoins where the broadcast would have been.
 3. `internal/stream` decodes each track separately to one PCM format and feeds a single HLS encoder, while the station has listeners. Each track fills exactly its scheduled time, so the stream can't drift from the schedule. It also logs an error when a station has been silent for 30 seconds. ffmpeg can't write ID3 tags into a stream, so the worker adds them to each finished segment before listing it in the playlist that players get.
 

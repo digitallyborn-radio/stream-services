@@ -2,11 +2,10 @@ package schedule
 
 import (
 	"math"
-	"regexp"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
+
+	"github.com/digitallyborn-radio/stream-services/internal/tag"
 )
 
 // How long a station waits, from the end of one track to the start of another,
@@ -198,12 +197,10 @@ func roomiestSlot(order []entry, e entry, gaps map[string]time.Duration) int {
 	return best
 }
 
-var guests = regexp.MustCompile(`(?i)[\s(\[]+(feat|ft|featuring)[.\s].*`)
-
 // artistGroup identifies an artist despite the spelling differences common in
 // tags. Guests are ignored: a track counts towards its main artist.
-func artistGroup(tag string) string {
-	name := simplify(guests.ReplaceAllString(tag, ""))
+func artistGroup(artist string) string {
+	name := tag.Simplify(tag.MainArtist(artist))
 	switch name {
 	case "", "various", "variousartists", "va", "unknown", "unknownartist":
 		return "" // says nothing about who is playing
@@ -214,26 +211,11 @@ func artistGroup(tag string) string {
 // albumGroup identifies an album by title alone, because the tracks of a
 // compilation have different artists. Different albums that share a title are
 // kept apart too, which does no harm.
-func albumGroup(tag string) string {
-	name := simplify(tag)
+func albumGroup(album string) string {
+	name := tag.Simplify(album)
 	switch name {
 	case "", "unknown", "unknownalbum":
 		return ""
 	}
 	return "album:" + name
-}
-
-// simplify reduces "The B-52's" and "B52s" to the same text.
-func simplify(name string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
-	letters := strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) {
-			return r
-		}
-		return -1
-	}, strings.TrimPrefix(name, "the "))
-	if letters == "" {
-		return name // such as the band "!!!"
-	}
-	return letters
 }

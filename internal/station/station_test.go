@@ -35,11 +35,29 @@ func TestLoadRejectsBadStations(t *testing.T) {
 		"missing tracks_dir":       `{"id":"x","name":"X","epoch":"2026-01-01T00:00:00Z"}`,
 		"missing epoch":            `{"id":"x","name":"X","tracks_dir":"x"}`,
 		"missing name":             `{"id":"x","tracks_dir":"x","epoch":"2026-01-01T00:00:00Z"}`,
+		"empty rule":               `{"id":"x","name":"X","epoch":"2026-01-01T00:00:00Z","include":[{}]}`,
+		"misspelled rule field":    `{"id":"x","name":"X","epoch":"2026-01-01T00:00:00Z","include":[{"genres":["Jazz"]}]}`,
+		"blank value in a rule":    `{"id":"x","name":"X","epoch":"2026-01-01T00:00:00Z","include":[{"genre":[""]}]}`,
+		"rule path escapes":        `{"id":"x","name":"X","epoch":"2026-01-01T00:00:00Z","include":[{"path":["../x"]}]}`,
+		"years reversed":           `{"id":"x","name":"X","epoch":"2026-01-01T00:00:00Z","include":[{"from_year":1990,"to_year":1980}]}`,
+		"only exclude rules":       `{"id":"x","name":"X","epoch":"2026-01-01T00:00:00Z","exclude":[{"genre":["Jazz"]}]}`,
 		"duplicate id":             `{"id":"x","name":"X","tracks_dir":"x","epoch":"2026-01-01T00:00:00Z"},{"id":"x","name":"X","tracks_dir":"x","epoch":"2026-01-01T00:00:00Z"}`,
 	} {
 		if _, err := load(t, `{"stations":[`+body+`]}`); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestRulesSearchTheWholeLibraryByDefault(t *testing.T) {
+	got, err := load(t, `{"stations":[
+		{"id":"jazz","name":"Jazz","epoch":"2026-01-01T00:00:00Z","include":[{"genre":["Jazz"]}]},
+		{"id":"live","name":"Live","tracks_dir":"Live","epoch":"2026-01-01T00:00:00Z","include":[{"genre":["Jazz"]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].TracksDir != "." || got[1].TracksDir != "Live" {
+		t.Errorf("got folders %q and %q", got[0].TracksDir, got[1].TracksDir)
 	}
 }
 

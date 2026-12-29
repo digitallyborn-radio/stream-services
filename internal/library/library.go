@@ -35,21 +35,32 @@ type measured struct {
 	Size     int64
 	Modified time.Time
 	Duration time.Duration
-	// Tags is nil in entries written before titles were read. Those files are
-	// probed again.
-	Tags *tags `json:"TitledTags"`
+	// Tags is nil in entries written before genres and years were read. Those
+	// files are probed again.
+	Tags *tags `json:"GenreTags"`
 }
 
 type tags struct {
 	Title  string
 	Artist string
 	Album  string
+	Genre  string
+	Year   int
+}
+
+// Track is a track with the tags that decide which stations play it.
+type Track struct {
+	schedule.Track
+	// Genre is the tag as written. It may name several, see Genres.
+	Genre string
+	// Year is zero if unknown.
+	Year int
 }
 
 // Scan returns every audio file under dir, with paths relative to it.
 // Unreadable tracks are logged and left out. Durations and tags are remembered
 // in cacheFile so that only new and changed files are probed next time.
-func Scan(ctx context.Context, log *slog.Logger, dir, cacheFile string) ([]schedule.Track, error) {
+func Scan(ctx context.Context, log *slog.Logger, dir, cacheFile string) ([]Track, error) {
 	paths, err := find(dir)
 	if err != nil {
 		return nil, err
@@ -92,17 +103,39 @@ func Scan(ctx context.Context, log *slog.Logger, dir, cacheFile string) ([]sched
 	}
 	writeCache(log, cacheFile, fresh)
 
-	var tracks []schedule.Track
-	for path, m := range fresh {
-		tracks = append(tracks, schedule.Track{
-			Path:     path,
-			Duration: m.Duration,
-			Title:    cmp.Or(m.Tags.Title, titleFromPath(path)),
-			Artist:   m.Tags.Artist,
-			Album:    m.Tags.Album,
+	return tracks(fresh), nil
+}
+
+// Remembered returns the tracks in a cache file without looking at the library.
+func Remembered(cacheFile string) ([]Track, error) {
+	raw, err := os.ReadFile(cacheFile)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]measured)
+	if err := json.Unmarshal(raw, &known); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", cacheFile, err)
+	}
+	maps.DeleteFunc(known, func(_ string, m measured) bool { return m.Tags == nil })
+	return tracks(known), nil
+}
+
+func tracks(files map[string]measured) []Track {
+	var tracks []Track
+	for path, m := range files {
+		tracks = append(tracks, Track{
+			Track: schedule.Track{
+				Path:     path,
+				Duration: m.Duration,
+				Title:    cmp.Or(m.Tags.Title, titleFromPath(path)),
+				Artist:   m.Tags.Artist,
+				Album:    m.Tags.Album,
+			},
+			Genre: m.Tags.Genre,
+			Year:  m.Tags.Year,
 		})
 	}
-	return tracks, nil
+	return tracks
 }
 
 func measure(ctx context.Context, path string, known measured) (measured, error) {
@@ -208,6 +241,7 @@ func probe(ctx context.Context, path string) (time.Duration, tags, error) {
 	// Ogg files keep their tags on the stream, everything else on the file.
 	// The case of tag names varies by format.
 	var found tags
+	var released, original string
 	for _, source := range append([]tagged{info.Format.tagged}, info.Streams...) {
 		for name, value := range source.Tags {
 			value = strings.TrimSpace(value)
@@ -218,10 +252,27 @@ func probe(ctx context.Context, path string) (time.Duration, tags, error) {
 				found.Artist = cmp.Or(found.Artist, value)
 			case "album":
 				found.Album = cmp.Or(found.Album, value)
+			case "genre":
+				found.Genre = cmp.Or(found.Genre, value)
+			case "date", "year":
+				released = cmp.Or(released, value)
+			case "originaldate", "originalyear", "tdor", "tory":
+				original = cmp.Or(original, value)
 			}
 		}
 	}
+	// A remaster belongs to the year the music came out.
+	found.Year = cmp.Or(yearOf(original), yearOf(released))
 	return time.Duration(seconds * float64(time.Second)), found, nil
+}
+
+var yearDigits = regexp.MustCompile(`\b(1[89]|20)\d\d`)
+
+// yearOf finds the year in a date tag, such as "1984-06-25". It returns zero if
+// there is none.
+func yearOf(date string) int {
+	year, _ := strconv.Atoi(yearDigits.FindString(date))
+	return year
 }
 
 var trackNumber = regexp.MustCompile(`^\d{1,3}(-\d{1,3})?[\s._-]+`)

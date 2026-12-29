@@ -11,6 +11,18 @@
       "name": "Station Two",
       "tracks_dir": "station-two",
       "epoch": "2026-01-01T00:00:00Z"
+    },
+    {
+      "id": "jazz",
+      "name": "Jazz",
+      "epoch": "2026-01-01T00:00:00Z",
+      "include": [
+        {
+          "genre": [
+            "Jazz"
+          ]
+        }
+      ]
     }
   ]
 }

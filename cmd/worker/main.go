@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"sync"
 	"syscall"
@@ -29,7 +30,7 @@ const (
 type worker struct {
 	tracksRoot     string
 	hlsRoot        string
-	cacheDir       string
+	catalog        *library.Catalog
 	segmentSeconds int
 	idleAfter      time.Duration
 	channels       *channels
@@ -47,10 +48,11 @@ func main() {
 		slog.Error("IDLE_AFTER_SECONDS must be a whole number, at least four segments long")
 		os.Exit(1)
 	}
+	tracksRoot := env("TRACKS_ROOT", "/tracks")
 	w := worker{
-		tracksRoot:     env("TRACKS_ROOT", "/tracks"),
+		tracksRoot:     tracksRoot,
 		hlsRoot:        env("HLS_ROOT", "/hls"),
-		cacheDir:       env("CACHE_DIR", "/cache"),
+		catalog:        library.NewCatalog(tracksRoot, env("CACHE_DIR", "/cache")),
 		segmentSeconds: segmentSeconds,
 		idleAfter:      time.Duration(idleSeconds) * time.Second,
 		channels:       newChannels(),
@@ -103,7 +105,7 @@ func (w worker) reconcile(ctx context.Context, stations map[string]running, list
 		want[s.ID] = s
 	}
 	for id, r := range stations {
-		if s, ok := want[id]; !ok || s != r.station {
+		if s, ok := want[id]; !ok || !reflect.DeepEqual(s, r.station) {
 			w.channels.remove(id)
 			r.stop()
 			delete(stations, id)
@@ -171,11 +173,15 @@ func (w worker) run(ctx context.Context, s station.Station, ch *channel) {
 }
 
 func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station) (*schedule.Playlist, error) {
-	tracks, err := library.Scan(ctx, log, filepath.Join(w.tracksRoot, s.TracksDir), filepath.Join(w.cacheDir, s.ID+".json"))
+	all, err := w.catalog.Tracks(ctx, log, s.TracksDir)
 	if err != nil {
 		return nil, err
 	}
-	playlist, err := schedule.New(s.ID, tracks)
+	picked, unused := library.Select(all, s)
+	for _, rule := range unused {
+		log.Warn("rule matches no tracks", "rule", rule)
+	}
+	playlist, err := schedule.New(s.ID, picked)
 	if err != nil {
 		return nil, err
 	}
