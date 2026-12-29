@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/digitallyborn-radio/stream-services/internal/schedule"
 )
 
 const idleAfter = time.Minute
@@ -102,6 +104,7 @@ func TestControlServer(t *testing.T) {
 	cs := newChannels()
 	cs.add("loading", t.TempDir())
 	playing := cs.add("playing", t.TempDir())
+	playing.loaded(func() schedule.Track { return schedule.Track{Path: "secret/path.mp3", Title: "Song", Artist: "Band"} })
 	playing.setAvailable(true)
 	playing.ready()
 	for _, tc := range []struct {
@@ -109,7 +112,7 @@ func TestControlServer(t *testing.T) {
 		code         int
 		body         string
 	}{
-		{"GET", "/on-air", 200, `{"loading":false,"playing":true}`},
+		{"GET", "/status", 200, `{"loading":{"on_air":false},"playing":{"on_air":true,"now_playing":{"title":"Song","artist":"Band"}}}`},
 		{"POST", "/listen/playing", 204, ""},
 		{"POST", "/listen/loading", 503, "not on air"},
 		{"POST", "/listen/gone", 404, "404 page not found"},

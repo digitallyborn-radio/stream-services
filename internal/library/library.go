@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,12 +35,13 @@ type measured struct {
 	Size     int64
 	Modified time.Time
 	Duration time.Duration
-	// Tags is nil in entries written before tags were read. Those files are
+	// Tags is nil in entries written before titles were read. Those files are
 	// probed again.
-	Tags *tags
+	Tags *tags `json:"TitledTags"`
 }
 
 type tags struct {
+	Title  string
 	Artist string
 	Album  string
 }
@@ -95,6 +97,7 @@ func Scan(ctx context.Context, log *slog.Logger, dir, cacheFile string) ([]sched
 		tracks = append(tracks, schedule.Track{
 			Path:     path,
 			Duration: m.Duration,
+			Title:    cmp.Or(m.Tags.Title, titleFromPath(path)),
 			Artist:   m.Tags.Artist,
 			Album:    m.Tags.Album,
 		})
@@ -209,6 +212,8 @@ func probe(ctx context.Context, path string) (time.Duration, tags, error) {
 		for name, value := range source.Tags {
 			value = strings.TrimSpace(value)
 			switch strings.ToLower(name) {
+			case "title":
+				found.Title = cmp.Or(found.Title, value)
 			case "artist":
 				found.Artist = cmp.Or(found.Artist, value)
 			case "album":
@@ -217,4 +222,12 @@ func probe(ctx context.Context, path string) (time.Duration, tags, error) {
 		}
 	}
 	return time.Duration(seconds * float64(time.Second)), found, nil
+}
+
+var trackNumber = regexp.MustCompile(`^\d{1,3}(-\d{1,3})?[\s._-]+`)
+
+// titleFromPath names a track without a title tag after its file.
+func titleFromPath(path string) string {
+	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	return cmp.Or(trackNumber.ReplaceAllString(name, ""), name)
 }

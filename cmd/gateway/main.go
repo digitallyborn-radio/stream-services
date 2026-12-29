@@ -35,8 +35,8 @@ func main() {
 type stationInfo struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	// OnAir means a listener can tune in. The stream may not be running yet.
-	OnAir     bool   `json:"on_air"`
+	// On air means a listener can tune in. The stream may not be running yet.
+	station.Status
 	StreamURL string `json:"stream_url"`
 }
 
@@ -56,16 +56,16 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 		if !ok {
 			return
 		}
-		onAir, err := onAir(r.Context(), workerURL)
+		statuses, err := status(r.Context(), workerURL)
 		if err != nil {
-			slog.Error("asking the worker which stations are on air", "error", err)
+			slog.Error("asking the worker about its stations", "error", err)
 		}
 		list := []stationInfo{}
 		for _, s := range stations {
 			list = append(list, stationInfo{
 				ID:        s.ID,
 				Name:      s.Name,
-				OnAir:     onAir[s.ID],
+				Status:    statuses[s.ID],
 				StreamURL: "/hls/" + s.ID + "/" + stream.PlaylistFile,
 			})
 		}
@@ -127,17 +127,17 @@ func load(w http.ResponseWriter, path string) ([]station.Station, bool) {
 	return stations, true
 }
 
-// onAir returns the stations that can be played.
-func onAir(ctx context.Context, workerURL string) (map[string]bool, error) {
+// status returns what the worker says about each station, by ID.
+func status(ctx context.Context, workerURL string) (map[string]station.Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	response, err := call(ctx, http.MethodGet, workerURL+"/on-air")
+	response, err := call(ctx, http.MethodGet, workerURL+"/status")
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
-	var stations map[string]bool
-	return stations, json.NewDecoder(response.Body).Decode(&stations)
+	var statuses map[string]station.Status
+	return statuses, json.NewDecoder(response.Body).Decode(&statuses)
 }
 
 // listen reports a listener to the worker and returns once the station plays.

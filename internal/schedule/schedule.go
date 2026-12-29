@@ -19,7 +19,9 @@ type Track struct {
 	// doesn't depend on where the library is mounted.
 	Path     string
 	Duration time.Duration
-	// Artist and Album come from the file's tags and are empty if it has none.
+	// Title is never empty in a scanned library. Artist and Album come from the
+	// file's tags and are empty if it has none.
+	Title  string
 	Artist string
 	Album  string
 }

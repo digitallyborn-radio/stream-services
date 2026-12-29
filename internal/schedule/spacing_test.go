@@ -148,7 +148,7 @@ func TestRealLibrary(t *testing.T) {
 	}
 	var tracks []Track
 	for path, m := range cache {
-		tracks = append(tracks, Track{path, m.Duration, m.Tags.Artist, m.Tags.Album})
+		tracks = append(tracks, Track{Path: path, Duration: m.Duration, Artist: m.Tags.Artist, Album: m.Tags.Album})
 	}
 	started := time.Now()
 	p := playlist(t, os.Getenv("STATION"), tracks...)

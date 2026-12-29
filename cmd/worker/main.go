@@ -133,7 +133,12 @@ func (w worker) run(ctx context.Context, s station.Station, ch *channel) {
 		started := time.Now()
 		var err error
 		if playlist == nil {
-			playlist, err = w.load(ctx, log, s)
+			if playlist, err = w.load(ctx, log, s); err == nil {
+				ch.loaded(func() schedule.Track {
+					index, _ := playlist.At(s.Epoch, stream.Heard(time.Now(), w.segmentSeconds))
+					return playlist.Track(index)
+				})
+			}
 		}
 		if err == nil {
 			ch.setAvailable(true)

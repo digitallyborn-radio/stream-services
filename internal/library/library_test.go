@@ -43,7 +43,7 @@ func TestScanReadsTags(t *testing.T) {
 	for _, name := range []string{"a.mp3", "a.flac", "a.ogg", "a.m4a"} {
 		dir := t.TempDir()
 		cmd := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1",
-			"-metadata", "artist=Some Artist", "-metadata", "album=Some Album", filepath.Join(dir, name))
+			"-metadata", "title=Some Title", "-metadata", "artist=Some Artist", "-metadata", "album=Some Album", filepath.Join(dir, name))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: making test track: %v\n%s", name, err, out)
 		}
@@ -53,9 +53,23 @@ func TestScanReadsTags(t *testing.T) {
 			if err != nil || len(tracks) != 1 {
 				t.Fatalf("%s: got %v, %v, want one track", name, tracks, err)
 			}
-			if got := tracks[0]; got.Artist != "Some Artist" || got.Album != "Some Album" {
-				t.Errorf("%s from %s: got artist %q, album %q", name, source, got.Artist, got.Album)
+			if got := tracks[0]; got.Title != "Some Title" || got.Artist != "Some Artist" || got.Album != "Some Album" {
+				t.Errorf("%s from %s: got title %q, artist %q, album %q", name, source, got.Title, got.Artist, got.Album)
 			}
+		}
+	}
+}
+
+func TestTitleFromPath(t *testing.T) {
+	for path, want := range map[string]string{
+		"Band/Album/03 - Some Song.flac": "Some Song",
+		"1-07. Other Song.mp3":           "Other Song",
+		"99 Luftballons.mp3":             "Luftballons", // the price of dropping track numbers
+		"1979.mp3":                       "1979",
+		"07.mp3":                         "07",
+	} {
+		if got := titleFromPath(path); got != want {
+			t.Errorf("%s: got %q, want %q", path, got, want)
 		}
 	}
 }

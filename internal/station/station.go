@@ -61,3 +61,16 @@ func Load(path string) ([]Station, error) {
 	}
 	return enabled, nil
 }
+
+// Status is what the worker tells the gateway about a station.
+type Status struct {
+	OnAir      bool   `json:"on_air"`
+	NowPlaying *Track `json:"now_playing,omitempty"`
+}
+
+// Track is what listeners may know about the track they are hearing.
+type Track struct {
+	Title  string `json:"title"`
+	Artist string `json:"artist,omitempty"`
+	Album  string `json:"album,omitempty"`
+}

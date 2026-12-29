@@ -12,13 +12,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/digitallyborn-radio/stream-services/internal/schedule"
 )
 
-// PlaylistFile is the HLS playlist each station writes in its output directory.
+// PlaylistFile is the HLS playlist players get, in the station's output directory.
 const PlaylistFile = "stream.m3u8"
 
 const (
@@ -29,6 +29,11 @@ const (
 	// Players start about three segments behind the newest one.
 	minSegments = 3
 )
+
+// Heard returns the point in the schedule that a player tuning in at now hears.
+func Heard(now time.Time, segmentSeconds int) time.Time {
+	return now.Add(-time.Duration(minSegments*segmentSeconds) * time.Second)
+}
 
 // Config describes one station's stream.
 type Config struct {
@@ -53,11 +58,16 @@ func Run(ctx context.Context, log *slog.Logger, playlist *schedule.Playlist, cfg
 
 	started := time.Now()
 	from := startAt{position: started}
-	if !Fresh(cfg.OutputDir) {
+	if !fresh(filepath.Join(cfg.OutputDir, encoderPlaylist)) {
 		if err := Clear(cfg.OutputDir); err != nil {
 			return err
 		}
 		from = coldStart(cfg.Epoch, started, cfg.SegmentSeconds)
+	}
+
+	publisher, err := newPublisher(log, cfg, tagger{playlist: playlist, epoch: cfg.Epoch, position: from.position})
+	if err != nil {
+		return err
 	}
 
 	encoder := exec.CommandContext(ctx, "ffmpeg", encodeArgs(cfg, from)...)
@@ -70,7 +80,10 @@ func Run(ctx context.Context, log *slog.Logger, playlist *schedule.Playlist, cfg
 		return fmt.Errorf("starting encoder: %w", err)
 	}
 
-	go awaitReady(ctx, cfg, started)
+	// Wait for it at the end, so that it can't write after Run returns.
+	var publishing sync.WaitGroup
+	publishing.Go(func() { publisher.run(ctx, started) })
+	defer publishing.Wait()
 
 	index, into := playlist.At(cfg.Epoch, from.position)
 	out := &monitor{w: stdin, log: log}
@@ -109,45 +122,22 @@ func coldStart(epoch, now time.Time, segmentSeconds int) startAt {
 	return startAt{position: position, burst: max(now.Sub(position), 0), segment: n}
 }
 
-// awaitReady calls cfg.Ready when this run has written a playable playlist.
-func awaitReady(ctx context.Context, cfg Config, started time.Time) {
-	if cfg.Ready == nil {
-		return
-	}
-	path := filepath.Join(cfg.OutputDir, PlaylistFile)
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		info, err := os.Stat(path)
-		if err != nil || info.ModTime().Before(started) {
-			continue
-		}
-		if body, err := os.ReadFile(path); err == nil && strings.Count(string(body), "#EXTINF") >= minSegments {
-			cfg.Ready()
-			return
-		}
-	}
-}
-
 // Fresh reports whether the playlist in dir is being kept up to date.
-func Fresh(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, PlaylistFile))
+func Fresh(dir string) bool { return fresh(filepath.Join(dir, PlaylistFile)) }
+
+func fresh(playlist string) bool {
+	info, err := os.Stat(playlist)
 	return err == nil && time.Since(info.ModTime()) < StaleAfter
 }
 
 // Clear removes a finished stream from dir, so the next one doesn't start with
 // audio from the past.
 func Clear(dir string) error {
-	files, err := filepath.Glob(filepath.Join(dir, "segment_*.ts"))
+	files, err := filepath.Glob(filepath.Join(dir, "segment_*"))
 	if err != nil {
 		return err
 	}
-	for _, file := range append(files, filepath.Join(dir, PlaylistFile)) {
+	for _, file := range append(files, filepath.Join(dir, PlaylistFile), filepath.Join(dir, encoderPlaylist)) {
 		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -231,8 +221,9 @@ func encodeArgs(cfg Config, from startAt) []string {
 		// append_list continues the previous run's segment numbers after a
 		// restart and marks a discontinuity, so connected players carry on. It
 		// overrides start_number when there is a playlist to continue.
-		"-hls_flags", "delete_segments+omit_endlist+append_list",
+		// temp_file keeps unfinished files out of the publisher's sight.
+		"-hls_flags", "delete_segments+omit_endlist+append_list+temp_file",
 		"-hls_segment_filename", filepath.Join(cfg.OutputDir, "segment_%05d.ts"),
-		filepath.Join(cfg.OutputDir, PlaylistFile),
+		filepath.Join(cfg.OutputDir, encoderPlaylist),
 	}
 }

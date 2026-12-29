@@ -39,8 +39,8 @@ func TestGateway(t *testing.T) {
 	var listened []string
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /on-air":
-			w.Write([]byte(`{"live":true,"stopped":false}`))
+		case "GET /status":
+			w.Write([]byte(`{"live":{"on_air":true,"now_playing":{"title":"Song","artist":"Band"}},"stopped":{"on_air":false}}`))
 		case "POST /listen/live":
 			listened = append(listened, "live")
 			w.WriteHeader(http.StatusNoContent)
@@ -57,7 +57,7 @@ func TestGateway(t *testing.T) {
 		body string
 	}{
 		{"/healthz", 200, "ok"},
-		{"/stations", 200, `[{"id":"live","name":"Live","on_air":true,"stream_url":"/hls/live/stream.m3u8"},{"id":"stopped","name":"Stopped","on_air":false,"stream_url":"/hls/stopped/stream.m3u8"}]`},
+		{"/stations", 200, `[{"id":"live","name":"Live","on_air":true,"now_playing":{"title":"Song","artist":"Band"},"stream_url":"/hls/live/stream.m3u8"},{"id":"stopped","name":"Stopped","on_air":false,"stream_url":"/hls/stopped/stream.m3u8"}]`},
 		{"/hls/live/stream.m3u8", 200, "#EXTM3U"},
 		{"/hls/live/segment_00001.ts", 200, "audio"},
 		{"/hls/live/segment_00009.ts", 404, ""},
