@@ -1,0 +1,31 @@
+services:
+  worker:
+    build: .
+    image: stream-services:local
+    pull_policy: build
+    command: worker
+    init: true
+    restart: unless-stopped
+    environment:
+      HLS_SEGMENT_SECONDS: ${HLS_SEGMENT_SECONDS:-6}
+    volumes:
+      - ${TRACKS_ROOT:-./tracks}:/tracks:ro
+      # The directory, not the file: editors replace files, and a single-file
+      # mount would keep showing the old one.
+      - ./config:/config:ro
+      - hls:/hls
+
+  gateway:
+    build: .
+    image: stream-services:local
+    pull_policy: build
+    command: gateway
+    restart: unless-stopped
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8099}:8080"
+    volumes:
+      - ./config:/config:ro
+      - hls:/hls:ro
+
+volumes:
+  hls:

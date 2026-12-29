@@ -1,0 +1,16 @@
+{
+  "stations": [
+    {
+      "id": "station-one",
+      "name": "Station One",
+      "tracks_dir": "station-one",
+      "epoch": "2026-01-01T00:00:00Z"
+    },
+    {
+      "id": "station-two",
+      "name": "Station Two",
+      "tracks_dir": "station-two",
+      "epoch": "2026-01-01T00:00:00Z"
+    }
+  ]
+}
