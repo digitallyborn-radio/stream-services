@@ -8,7 +8,7 @@ The audio pipeline for the radio platform: it decides what each station is playi
 ## Run it
 
 ```
-cp .env.example .env                                   # set TRACKS_ROOT to your music
+cp .env.example .env                                   # point it at your music
 cp config/stations.example.json config/stations.json   # list your stations
 docker compose up -d --build
 ```
@@ -27,11 +27,11 @@ Then open `http://localhost:8099/hls/<station id>/stream.m3u8` in an HLS player 
 |---|---|
 | `id` | Lowercase letters, digits and hyphens. Used in URLs, and it determines the shuffle order |
 | `name` | What listeners see |
-| `tracks_dir` | Folder under `TRACKS_ROOT`, scanned recursively |
+| `tracks_dir` | Folder inside the music library, scanned recursively. `.` is the whole library |
 | `epoch` | When the station's schedule began. Playback position is measured from it |
 | `disabled` | Optional. `true` takes the station off air |
 
-Tracks are read when a station starts. After changing its files, run `docker compose restart worker`. Adding or removing tracks changes the loop, so the station's position jumps.
+Tracks are read when a station starts. The first scan of a large library takes a few minutes; after that, durations are remembered and only new or changed files are measured. After changing its files, run `docker compose restart worker`. Adding or removing tracks changes the loop, so the station's position jumps.
 
 ## How it works
 
@@ -47,6 +47,13 @@ docker build --target test .
 
 ## Deploy
 
-`deploy/` holds the push-to-deploy hook used by the other stacks on the server. It expects a bare repository at `/srv/git/stream-services.git` and deploys to `/srv/docker-stacks/stream-services`.
+GitHub (`origin`) is the main repository. The server deploys from a second remote:
+
+```
+git push origin main
+git push deploy main    # /srv/git/stream-services.git
+```
+
+Pushing `main` to `deploy` runs the hook in `deploy/`, which updates `/srv/docker-stacks/stream-services` and rebuilds the stack. The station list and `.env` live only in that folder, so edit them there.
 
 What's planned next is in [docs/GOALS.md](docs/GOALS.md).

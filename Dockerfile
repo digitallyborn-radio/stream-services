@@ -12,6 +12,6 @@ COPY config ./config
 RUN test -z "$(gofmt -l .)" && go vet ./... && go test ./...
 
 FROM alpine:3.23
-RUN apk add --no-cache ffmpeg && mkdir /hls && chown 1000:1000 /hls
+RUN apk add --no-cache ffmpeg && mkdir /hls /cache && chown 1000:1000 /hls /cache
 COPY --from=build /out/ /usr/local/bin/
 USER 1000:1000

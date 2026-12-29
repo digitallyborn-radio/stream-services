@@ -28,6 +28,7 @@ const (
 type worker struct {
 	tracksRoot     string
 	hlsRoot        string
+	cacheDir       string
 	segmentSeconds int
 }
 
@@ -40,6 +41,7 @@ func main() {
 	w := worker{
 		tracksRoot:     env("TRACKS_ROOT", "/tracks"),
 		hlsRoot:        env("HLS_ROOT", "/hls"),
+		cacheDir:       env("CACHE_DIR", "/cache"),
 		segmentSeconds: segmentSeconds,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -126,7 +128,7 @@ func (w worker) run(ctx context.Context, s station.Station) {
 
 func (w worker) stream(ctx context.Context, log *slog.Logger, s station.Station) error {
 	dir := filepath.Join(w.tracksRoot, s.TracksDir)
-	tracks, err := library.Scan(ctx, log, dir)
+	tracks, err := library.Scan(ctx, log, dir, filepath.Join(w.cacheDir, s.ID+".json"))
 	if err != nil {
 		return err
 	}

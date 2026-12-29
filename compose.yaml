@@ -9,11 +9,12 @@ services:
     environment:
       HLS_SEGMENT_SECONDS: ${HLS_SEGMENT_SECONDS:-6}
     volumes:
-      - ${TRACKS_ROOT:-./tracks}:/tracks:ro
+      - music:/tracks:ro
       # The directory, not the file: editors replace files, and a single-file
       # mount would keep showing the old one.
       - ./config:/config:ro
       - hls:/hls
+      - cache:/cache
 
   gateway:
     build: .
@@ -29,3 +30,9 @@ services:
 
 volumes:
   hls:
+  cache:
+  music:
+    driver_opts:
+      type: ${MUSIC_TYPE:-none}
+      o: ${MUSIC_OPTIONS:-bind,ro}
+      device: ${MUSIC_DEVICE:?set MUSIC_DEVICE in .env}
