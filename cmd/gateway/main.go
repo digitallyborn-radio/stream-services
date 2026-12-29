@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/digitallyborn-radio/stream-services/internal/station"
@@ -44,6 +45,7 @@ var segmentFile = regexp.MustCompile(`^segment_\d+\.ts$`)
 
 func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 	mux := http.NewServeMux()
+	list := &stationList{path: stationsFile}
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok\n"))
@@ -52,17 +54,18 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 	// Never add upcoming tracks here: publishing them in advance would break
 	// the non-interactive webcasting rules (see docs/GOALS.md).
 	mux.HandleFunc("GET /stations", func(w http.ResponseWriter, r *http.Request) {
-		stations, ok := load(w, stationsFile)
-		if !ok {
+		stations, err := list.load()
+		if err != nil {
+			http.Error(w, "station list unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		statuses, err := status(r.Context(), workerURL)
 		if err != nil {
 			slog.Error("asking the worker about its stations", "error", err)
 		}
-		list := []stationInfo{}
+		infos := []stationInfo{}
 		for _, s := range stations {
-			list = append(list, stationInfo{
+			infos = append(infos, stationInfo{
 				ID:        s.ID,
 				Name:      s.Name,
 				Status:    statuses[s.ID],
@@ -71,7 +74,7 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-cache")
-		json.NewEncoder(w).Encode(list)
+		json.NewEncoder(w).Encode(infos)
 	})
 
 	mux.HandleFunc("GET /hls/{station}/{file}", func(w http.ResponseWriter, r *http.Request) {
@@ -86,8 +89,9 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		stations, ok := load(w, stationsFile)
-		if !ok {
+		stations, err := list.load()
+		if err != nil {
+			http.Error(w, "station list unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		if !slices.ContainsFunc(stations, func(s station.Station) bool { return s.ID == id }) {
@@ -117,14 +121,32 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 	})
 }
 
-func load(w http.ResponseWriter, path string) ([]station.Station, bool) {
-	stations, err := station.Load(path)
-	if err != nil {
-		slog.Error("loading stations", "error", err)
-		http.Error(w, "station list unavailable", http.StatusServiceUnavailable)
-		return nil, false
+// stationList reads the station file. Like the worker, it keeps the last list
+// that worked, so a mistake in the file doesn't take every station off air.
+type stationList struct {
+	path string
+
+	mu       sync.Mutex
+	lastGood []station.Station
+	lastErr  string
+}
+
+func (l *stationList) load() ([]station.Station, error) {
+	stations, err := station.Load(l.path)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err == nil {
+		l.lastGood, l.lastErr = stations, ""
+		return stations, nil
 	}
-	return stations, true
+	if err.Error() != l.lastErr {
+		slog.Error("loading stations, keeping the current ones", "error", err)
+		l.lastErr = err.Error()
+	}
+	if l.lastGood == nil {
+		return nil, err
+	}
+	return l.lastGood, nil
 }
 
 // status returns what the worker says about each station, by ID.

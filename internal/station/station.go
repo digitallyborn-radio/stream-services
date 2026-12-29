@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,15 +21,15 @@ type Station struct {
 	Name string `json:"name"`
 	// TracksDir is relative to the worker's TRACKS_ROOT. The station plays
 	// everything in it that Include and Exclude let through.
-	TracksDir string `json:"tracks_dir"`
+	TracksDir string `json:"tracks_dir,omitempty"`
+	// Epoch is the instant the station's schedule started. Playback position
+	// is measured from it, so changing it moves the station's position.
+	Epoch time.Time `json:"epoch"`
 	// Include limits the station to tracks matching at least one of the rules.
 	// Without rules it plays the whole folder.
 	Include []Rule `json:"include,omitempty"`
 	// Exclude leaves out tracks matching any of the rules. It wins over Include.
 	Exclude []Rule `json:"exclude,omitempty"`
-	// Epoch is the instant the station's schedule started. Playback position
-	// is measured from it, so changing it moves the station's position.
-	Epoch time.Time `json:"epoch"`
 	// Disabled takes a station off air without deleting its entry.
 	Disabled bool `json:"disabled,omitempty"`
 }
@@ -85,45 +86,112 @@ func Load(path string) ([]Station, error) {
 	if err != nil {
 		return nil, err
 	}
-	var file struct {
-		Stations []Station `json:"stations"`
+	all, err := Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	// A misspelled field in a rule would otherwise widen or empty the station.
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&file); err != nil {
-		return nil, fmt.Errorf("parsing %s: %w", path, err)
-	}
-
-	seen := make(map[string]bool)
 	enabled := []Station{}
-	for i, s := range file.Stations {
-		if s.TracksDir == "" && len(s.Include) > 0 {
-			s.TracksDir = "." // rules search the whole library
-		}
-		switch {
-		case !validID.MatchString(s.ID):
-			return nil, fmt.Errorf("station %d: id %q must be lowercase letters, digits and hyphens", i+1, s.ID)
-		case seen[s.ID]:
-			return nil, fmt.Errorf("station %q is listed twice", s.ID)
-		case s.Name == "":
-			return nil, fmt.Errorf("station %q: name is required", s.ID)
-		case !filepath.IsLocal(s.TracksDir):
-			return nil, fmt.Errorf("station %q: tracks_dir %q must be a relative path inside the tracks root", s.ID, s.TracksDir)
-		case s.Epoch.IsZero():
-			return nil, fmt.Errorf("station %q: epoch is required", s.ID)
-		}
-		for _, r := range slices.Concat(s.Include, s.Exclude) {
-			if err := r.validate(); err != nil {
-				return nil, fmt.Errorf("station %q: %w", s.ID, err)
-			}
-		}
-		seen[s.ID] = true
+	for _, s := range all {
+		s.TracksDir = s.Folder()
 		if !s.Disabled {
 			enabled = append(enabled, s)
 		}
 	}
 	return enabled, nil
+}
+
+type stationFile struct {
+	Stations []Station `json:"stations"`
+}
+
+// Parse returns every station in a station file, as written.
+func Parse(raw []byte) ([]Station, error) {
+	var file stationFile
+	// A misspelled field in a rule would otherwise widen or empty the station.
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&file); err != nil {
+		return nil, describe(raw, err)
+	}
+	seen := make(map[string]bool)
+	for i, s := range file.Stations {
+		if !validID.MatchString(s.ID) {
+			return nil, fmt.Errorf("station %d: id %q must be lowercase letters, digits and hyphens", i+1, s.ID)
+		}
+		if seen[s.ID] {
+			return nil, fmt.Errorf("station %q is listed twice", s.ID)
+		}
+		seen[s.ID] = true
+		if err := s.Validate(); err != nil {
+			return nil, fmt.Errorf("station %q: %w", s.ID, err)
+		}
+	}
+	return file.Stations, nil
+}
+
+// Format writes a station file that Parse reads.
+func Format(stations []Station) ([]byte, error) {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false) // keeps "Rock & Roll" readable
+	encoder.SetIndent("", "  ")
+	err := encoder.Encode(stationFile{slices.Concat([]Station{}, stations)}) // never null
+	return out.Bytes(), err
+}
+
+// describe says where in the file a mistake is, if the JSON package knows.
+func describe(raw []byte, err error) error {
+	var syntax *json.SyntaxError
+	var kind *json.UnmarshalTypeError
+	var offset int64
+	switch {
+	case errors.As(err, &syntax):
+		offset = syntax.Offset
+	case errors.As(err, &kind):
+		offset = kind.Offset
+	case errors.Is(err, io.EOF):
+		return errors.New("the file is empty")
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return errors.New("the file ends too early, so a closing bracket or quote is missing")
+	default:
+		return err
+	}
+	offset = min(max(offset, 0), int64(len(raw)))
+	return fmt.Errorf("line %d: %w", 1+bytes.Count(raw[:offset], []byte("\n")), err)
+}
+
+// Folder is the part of the library the station picks from.
+func (s Station) Folder() string {
+	if s.TracksDir == "" && len(s.Include) > 0 {
+		return "." // rules search the whole library
+	}
+	return s.TracksDir
+}
+
+// Validate checks everything but whether the ID is unique.
+func (s Station) Validate() error {
+	switch {
+	case !validID.MatchString(s.ID):
+		return fmt.Errorf("id %q must be lowercase letters, digits and hyphens", s.ID)
+	case strings.TrimSpace(s.Name) == "":
+		return errors.New("name is required")
+	case s.Epoch.IsZero():
+		return errors.New("epoch is required")
+	}
+	return s.ValidateSelection()
+}
+
+// ValidateSelection checks only the fields that decide what the station plays.
+func (s Station) ValidateSelection() error {
+	if !filepath.IsLocal(s.Folder()) {
+		return fmt.Errorf("tracks_dir %q must be a relative path inside the tracks root", s.TracksDir)
+	}
+	for _, r := range slices.Concat(s.Include, s.Exclude) {
+		if err := r.validate(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Status is what the worker tells the gateway about a station.

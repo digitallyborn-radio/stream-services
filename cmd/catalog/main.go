@@ -12,7 +12,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"slices"
 	"text/tabwriter"
 	"time"
 
@@ -44,56 +43,19 @@ func genres(out io.Writer, cacheDir string) error {
 	if err != nil {
 		return err
 	}
-	type genre struct {
-		tracks    int
-		spellings map[string]int
-	}
-	found := make(map[string]*genre)
 	untagged := 0
 	for _, t := range tracks {
-		names := library.Genres(t.Genre)
-		if len(names) == 0 {
+		if len(library.Genres(t.Genre)) == 0 {
 			untagged++
 		}
-		seen := make(map[string]bool)
-		for _, name := range names {
-			key := tag.Simplify(name)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			if found[key] == nil {
-				found[key] = &genre{spellings: make(map[string]int)}
-			}
-			found[key].tracks++
-			found[key].spellings[name]++
-		}
 	}
-
-	var keys []string
-	for key := range found {
-		keys = append(keys, key)
-	}
-	slices.SortFunc(keys, func(a, b string) int {
-		return cmp.Or(cmp.Compare(found[b].tracks, found[a].tracks), cmp.Compare(a, b))
-	})
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "TRACKS\tGENRE")
-	for _, key := range keys {
-		fmt.Fprintf(table, "%d\t%s\n", found[key].tracks, commonest(found[key].spellings))
+	for _, g := range library.Values(tracks, func(t library.Track) []string { return library.Genres(t.Genre) }, tag.Simplify) {
+		fmt.Fprintf(table, "%d\t%s\n", g.Tracks, g.Name)
 	}
 	fmt.Fprintf(table, "%d\t(no genre)\n", untagged)
 	return table.Flush()
-}
-
-func commonest(spellings map[string]int) string {
-	best := ""
-	for s, n := range spellings {
-		if n > spellings[best] || n == spellings[best] && s < best {
-			best = s
-		}
-	}
-	return best
 }
 
 func check(out io.Writer, cacheDir, file string) error {

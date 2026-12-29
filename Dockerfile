@@ -12,7 +12,13 @@ RUN apk add --no-cache ffmpeg
 COPY config ./config
 RUN test -z "$(gofmt -l .)" && go vet ./... && go test ./...
 
-FROM alpine:3.23
+# An image of its own, so that changing the admin site doesn't restart the
+# stations.
+FROM alpine:3.23 AS admin
+COPY --from=build /out/admin /usr/local/bin/
+USER 1000:1000
+
+FROM alpine:3.23 AS stations
 RUN apk add --no-cache ffmpeg && mkdir /hls /cache && chown 1000:1000 /hls /cache
-COPY --from=build /out/ /usr/local/bin/
+COPY --from=build /out/worker /out/gateway /out/catalog /usr/local/bin/
 USER 1000:1000

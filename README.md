@@ -4,6 +4,7 @@ The audio pipeline for the radio platform: it decides what each station is playi
 
 - **`worker`** keeps every station listed in `config/stations.json` ready, and streams the ones someone is listening to. It rereads the file every 10 seconds, so stations can be added, changed or removed without a restart.
 - **`gateway`** serves the station list and the streams to listeners, and tells the worker which stations have any.
+- **`admin`** is the site for creating, previewing and editing stations. It is separate from everything listeners can reach: see [Admin site](#admin-site).
 
 ## Run it
 
@@ -79,11 +80,40 @@ docker compose exec worker catalog genres   # every genre and how many tracks it
 docker compose exec worker catalog check    # what each station would play, and rules that match nothing
 ```
 
-`check` also takes the path of a draft, such as `/config/draft.json` for `config/draft.json`. Check a draft before replacing `stations.json`: while that file has a mistake in it, such as invalid JSON or a misspelled field, the gateway answers 503 for every station.
+`check` also takes the path of a draft, such as `/config/draft.json` for `config/draft.json`.
+
+### Mistakes in the file
+
+A mistake in `stations.json`, such as invalid JSON or a misspelled field, doesn't take stations off air: the worker and the gateway keep using the last list that worked, and log what is wrong and where. They only remember it while they run, so a restart with a broken file leaves every station off air until it is fixed. The admin site shows the mistake and can load an earlier version.
 
 ### Scanning
 
 Tracks are read when a station starts. The first scan of a large library can take 20 minutes, and the stations that need it are off air until it finishes. After that, durations and tags are remembered and only new or changed files are read. Stations with the same `tracks_dir` share a scan for 10 minutes. After changing music files, run `docker compose restart worker`. Adding, removing or retagging tracks, or changing a station's rules, changes the loop, so the station's position jumps.
+
+## Admin site
+
+The site lists the stations and has a builder that shows, while you edit, how many tracks each rule matches and a random sample of what would play. Its Station file page edits `stations.json` directly and has its history.
+
+**Who gets in.** The public side and the admin side share no port, network or login:
+
+- The port is published on this machine's loopback interface only. [Tailscale Serve](https://tailscale.com/kb/1312/serve) puts it on the tailnet over HTTPS and tells the site who is asking, so there is no password.
+- Only the Tailscale logins in `ADMIN_USERS` are let in. Tagged devices, such as servers, have no login and are refused.
+- The gateway's mount of the station file is read-only. The admin container is the only one that can write it, and `listener-web` can't reach that container.
+
+The site trusts the login header that Tailscale sets. Never publish its port on another address, because then anyone could forge it.
+
+**Set it up:** put your login in `ADMIN_USERS` in `.env`, run `docker compose up -d`, and then either
+
+```
+# On this machine's own name: https://<machine>.<tailnet>.ts.net:8101
+tailscale serve --bg --https=8101 http://127.0.0.1:8101
+# Or on a name of its own, after defining the service in the Tailscale admin console
+tailscale serve --service=svc:radio-admin --https=443 http://127.0.0.1:8101
+```
+
+**Editing by hand still works.** The site rereads the file for every request and changes only the station you save. If that station was changed in the meantime, it refuses to save rather than overwrite it. It rewrites the file's layout, not its contents. Every valid version, and whatever a save replaces, is kept in `config/history/`, up to 50 files.
+
+The preview uses the worker's last scan of the whole library, so new files appear in it after the next scan.
 
 ## Streaming on demand
 
@@ -130,6 +160,6 @@ git push origin main
 git push deploy main    # /srv/git/stream-services.git
 ```
 
-Pushing `main` to `deploy` runs the hook in `deploy/`, which updates `/srv/docker-stacks/stream-services` and rebuilds the stack. The station list and `.env` live only in that folder, so edit them there.
+Pushing `main` to `deploy` runs the hook in `deploy/`, which updates `/srv/docker-stacks/stream-services` and rebuilds the stack. The station list and `.env` live only in that folder, so edit them there or, for stations, on the admin site. The admin site has its own image, so deploying a change to it alone doesn't interrupt the stations.
 
 What's planned next is in [docs/GOALS.md](docs/GOALS.md).

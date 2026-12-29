@@ -1,3 +1,4 @@
 .env
 config/stations.json
+config/history/
 tracks/

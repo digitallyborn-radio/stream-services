@@ -87,4 +87,11 @@ func TestGateway(t *testing.T) {
 	if w.Code != 200 {
 		t.Errorf("a fresh playlist without a worker: got %d, want it served", w.Code)
 	}
+
+	write("stations.json", `{"stations":[{"id":"live"`)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/stations", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"live"`) {
+		t.Errorf("with a broken station file: got %d %s, want the last good list", w.Code, w.Body)
+	}
 }

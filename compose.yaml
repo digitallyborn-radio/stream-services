@@ -9,6 +9,9 @@ services:
     environment:
       HLS_SEGMENT_SECONDS: ${HLS_SEGMENT_SECONDS:-6}
       IDLE_AFTER_SECONDS: ${IDLE_AFTER_SECONDS:-60}
+    networks:
+      - default
+      - admin
     volumes:
       - music:/tracks:ro
       # The directory, not the file: editors replace files, and a single-file
@@ -28,6 +31,31 @@ services:
     volumes:
       - ./config:/config:ro
       - hls:/hls:ro
+
+  # For whoever runs the stations. It isn't on the network that the gateway and
+  # listener-web share, and has the only writable mount of the station file.
+  admin:
+    build:
+      context: .
+      target: admin
+    image: stream-services-admin:local
+    pull_policy: build
+    command: admin
+    restart: unless-stopped
+    environment:
+      ADMIN_USERS: ${ADMIN_USERS:-}
+    ports:
+      # Loopback only: Tailscale Serve signs people in and passes requests on.
+      - "127.0.0.1:${ADMIN_PORT:-8101}:8080"
+    networks:
+      - admin
+    volumes:
+      - ./config:/config
+      - cache:/cache:ro
+
+networks:
+  default:
+  admin:
 
 volumes:
   hls:

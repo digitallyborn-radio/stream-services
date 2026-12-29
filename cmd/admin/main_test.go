@@ -1,0 +1,242 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/digitallyborn-radio/stream-services/internal/station"
+)
+
+const owner = "owner@example.com"
+
+const cache = `{
+	"Miles/So What.mp3": {"Duration": 3600000000000, "GenreTags": {"Title": "So What", "Artist": "Miles Davis", "Album": "Kind of Blue", "Genre": "Jazz", "Year": 1959}},
+	"Miles/Freddie.mp3": {"Duration": 3600000000000, "GenreTags": {"Title": "Freddie", "Artist": "Miles Davis feat. Bill Evans", "Album": "Kind of Blue", "Genre": "jazz", "Year": 1959}},
+	"Rap/One.mp3": {"Duration": 3600000000000, "GenreTags": {"Title": "One", "Artist": "MC", "Album": "First", "Genre": "Hip-Hop/Rap", "Year": 1990}}}`
+
+const twoStations = `{"stations":[
+	{"id":"jazz","name":"Jazz","epoch":"2026-01-01T00:00:00Z","include":[{"genre":["Jazz"]}]},
+	{"id":"rock","name":"Rock & Roll","tracks_dir":"Rock","epoch":"2026-01-01T00:00:00Z","disabled":true}]}`
+
+type site struct {
+	*testing.T
+	handler http.Handler
+	files   *store
+}
+
+func newSite(t *testing.T) site {
+	dir := t.TempDir()
+	s := site{t, nil, &store{path: filepath.Join(dir, "stations.json"), history: filepath.Join(dir, "history")}}
+	s.write(twoStations)
+	if err := os.WriteFile(filepath.Join(dir, "library.json"), []byte(cache), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"jazz":{"on_air":true,"now_playing":{"title":"So What"}}}`))
+	}))
+	t.Cleanup(worker.Close)
+	s.handler = newHandler(s.files, &catalog{dir: dir}, worker.URL, parseUsers(" Owner@example.com, "))
+	return s
+}
+
+func (s site) write(body string) {
+	s.Helper()
+	if err := os.WriteFile(s.files.path, []byte(body), 0o644); err != nil {
+		s.Fatal(err)
+	}
+}
+
+func (s site) read() string {
+	s.Helper()
+	raw, err := s.files.read()
+	if err != nil {
+		s.Fatal(err)
+	}
+	return string(raw)
+}
+
+func (s site) call(method, target, body string, headers ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	r.Header.Set(loginHeader, owner)
+	for i := 0; i < len(headers); i += 2 {
+		r.Header.Set(headers[i], headers[i+1])
+	}
+	w := httptest.NewRecorder()
+	s.handler.ServeHTTP(w, r)
+	return w
+}
+
+func (s site) want(code int, method, target, body string) string {
+	s.Helper()
+	w := s.call(method, target, body)
+	if w.Code != code {
+		s.Fatalf("%s %s: got %d %s, want %d", method, target, w.Code, w.Body, code)
+	}
+	return w.Body.String()
+}
+
+func (s site) versions() map[string]string {
+	s.Helper()
+	var list stationList
+	if err := json.Unmarshal([]byte(s.want(200, "GET", "/api/stations", "")), &list); err != nil {
+		s.Fatal(err)
+	}
+	versions := make(map[string]string)
+	for _, l := range list.Stations {
+		versions[l.Station.ID] = l.Version
+	}
+	return versions
+}
+
+func TestOnlyListedUsersGetIn(t *testing.T) {
+	s := newSite(t)
+	for _, target := range []string{"/", "/app.js", "/api/stations", "/api/file"} {
+		for _, login := range []string{"", "stranger@example.com"} {
+			if w := s.call("GET", target, "", loginHeader, login); w.Code != 403 {
+				t.Errorf("GET %s as %q: got %d", target, login, w.Code)
+			}
+		}
+		if w := s.call("GET", target, "", loginHeader, "OWNER@example.com"); w.Code != 200 {
+			t.Errorf("GET %s as the owner: got %d", target, w.Code)
+		}
+	}
+	nobody := newHandler(s.files, &catalog{}, "", parseUsers(""))
+	w := httptest.NewRecorder()
+	nobody.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 403 {
+		t.Errorf("without configured users: got %d", w.Code)
+	}
+}
+
+func TestOtherSitesCannotMakeChanges(t *testing.T) {
+	s := newSite(t)
+	w := s.call("DELETE", "/api/stations/jazz?was="+s.versions()["jazz"], "", "Sec-Fetch-Site", "cross-site")
+	if w.Code != 403 || !strings.Contains(s.read(), "jazz") {
+		t.Errorf("got %d", w.Code)
+	}
+}
+
+func TestEditingStations(t *testing.T) {
+	s := newSite(t)
+	jazz := s.versions()["jazz"]
+
+	// A change to another station, made by hand in the meantime, survives.
+	s.write(strings.Replace(twoStations, "Rock & Roll", "Rock & More", 1))
+	s.want(204, "PUT", "/api/stations/jazz?was="+jazz, `{"id":"jazz","name":"Bebop","epoch":"2026-01-01T00:00:00Z","include":[{"genre":["Bebop"]}]}`)
+	if got := s.read(); !strings.Contains(got, `"Bebop"`) || !strings.Contains(got, "Rock & More") || !strings.Contains(got, `"disabled": true`) {
+		t.Errorf("after an edit:\n%s", got)
+	}
+
+	// A change to the same station is a conflict.
+	before := s.read()
+	s.want(409, "PUT", "/api/stations/jazz?was="+jazz, `{"id":"jazz","name":"Mine","tracks_dir":"x"}`)
+	s.want(409, "DELETE", "/api/stations/jazz?was="+jazz, "")
+	s.want(409, "PUT", "/api/stations/jazz?was=", `{"id":"jazz","name":"Mine","tracks_dir":"x"}`)
+	// So are mistakes.
+	s.want(422, "PUT", "/api/stations/new?was=", `{"id":"new","name":"New","include":[{}]}`)
+	s.want(422, "PUT", "/api/stations/new?was=", `{"id":"other","name":"New","tracks_dir":"x"}`)
+	s.want(422, "PUT", "/api/stations/new?was=", `{"id":"new","name":"New","tracks_dir":"../x"}`)
+	s.want(422, "PUT", "/api/stations/new?was=", `{"id":"new","name":"New","typo":1}`)
+	if s.read() != before {
+		t.Error("a refused change was written")
+	}
+
+	s.want(204, "PUT", "/api/stations/new?was=", `{"id":"new","name":"New","tracks_dir":"x"}`)
+	s.want(204, "DELETE", "/api/stations/rock?was="+s.versions()["rock"], "")
+	stations, err := station.Parse([]byte(s.read()))
+	if err != nil || len(stations) != 2 || stations[1].ID != "new" || stations[1].Epoch.IsZero() {
+		t.Errorf("got %+v, %v", stations, err)
+	}
+}
+
+func TestInvalidStationFile(t *testing.T) {
+	s := newSite(t)
+	s.want(204, "PUT", "/api/stations/new?was=", `{"id":"new","name":"New","tracks_dir":"x"}`)
+	good := s.read()
+	jazz := s.versions()["jazz"]
+	broken := strings.Replace(good, `"name": "Jazz",`, `"name": "Jazz"`, 1)
+	s.write(broken)
+
+	if body := s.want(200, "GET", "/api/stations", ""); !strings.Contains(body, "line 6") {
+		t.Errorf("the mistake isn't located: %s", body)
+	}
+	s.want(409, "DELETE", "/api/stations/jazz?was="+jazz, "")
+
+	type fileReply struct {
+		Text, Version, Error string
+		History              []pastVersion
+	}
+	var file fileReply
+	if err := json.Unmarshal([]byte(s.want(200, "GET", "/api/file", "")), &file); err != nil {
+		t.Fatal(err)
+	}
+	if file.Text != broken || file.Error == "" || len(file.History) != 2 || file.History[0].Text != good || !file.History[0].Valid {
+		t.Fatalf("got %+v", file)
+	}
+	put := func(version, text string) string {
+		raw, _ := json.Marshal(map[string]string{"version": version, "text": text})
+		return string(raw)
+	}
+	s.want(422, "PUT", "/api/file", put(file.Version, "{"))
+	s.want(409, "PUT", "/api/file", put("stale", good))
+	s.want(204, "PUT", "/api/file", put(file.Version, good))
+	if s.read() != good {
+		t.Error("the good version wasn't restored")
+	}
+	history, err := s.files.past([]byte(good))
+	if err != nil || len(history) != 4 || history[1].Text != broken || history[1].Valid || !history[0].Current {
+		t.Errorf("the broken version isn't kept: %+v, %v", history, err)
+	}
+}
+
+func TestHistoryIsLimited(t *testing.T) {
+	s := newSite(t)
+	for i := range keptVersions + 5 {
+		if err := s.files.remember([]byte(strings.Repeat(" ", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names, err := s.files.names()
+	if err != nil || len(names) != keptVersions {
+		t.Errorf("kept %d, %v", len(names), err)
+	}
+}
+
+func TestPreview(t *testing.T) {
+	s := newSite(t)
+	var p preview
+	body := s.want(200, "POST", "/api/preview", `{"include":[{"genre":["Jazz"]},{"artist":["Nobody"]}],"exclude":[{"title":["So What"]}]}`)
+	if err := json.Unmarshal([]byte(body), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Tracks != 1 || p.Artists != 1 || p.Hours != 1 || p.Include[0] != 2 || p.Include[1] != 0 || p.Exclude[0] != 1 || p.Sample[0].Title != "Freddie" {
+		t.Errorf("got %s", body)
+	}
+	if body := s.want(200, "POST", "/api/preview", `{"tracks_dir":"Miles","exclude":[{"path":["Freddie.mp3"]}]}`); !strings.Contains(body, `"tracks":1,`) {
+		t.Errorf("folder: got %s", body)
+	}
+	s.want(422, "POST", "/api/preview", `{"include":[{}]}`)
+}
+
+func TestSuggest(t *testing.T) {
+	s := newSite(t)
+	for _, tc := range []struct{ field, query, folder, want string }{
+		{"genre", "", "", `[{"name":"Jazz","tracks":2},{"name":"Hip-Hop","tracks":1},{"name":"Rap","tracks":1}]`},
+		{"genre", "hip h", "", `[{"name":"Hip-Hop","tracks":1}]`},
+		{"artist", "davis", "", `[{"name":"Miles Davis","tracks":2}]`},
+		{"path", "mil", "", `[{"name":"Miles","tracks":2},{"name":"Miles/Freddie.mp3","tracks":1},{"name":"Miles/So What.mp3","tracks":1}]`},
+		{"path", "fred", "Miles", `[{"name":"Freddie.mp3","tracks":1}]`},
+		{"nonsense", "", "", `[]`},
+	} {
+		got := s.want(200, "GET", "/api/suggest/"+tc.field+"?q="+url.QueryEscape(tc.query)+"&folder="+tc.folder, "")
+		if strings.TrimSpace(got) != tc.want {
+			t.Errorf("%s %q: got %s", tc.field, tc.query, got)
+		}
+	}
+}

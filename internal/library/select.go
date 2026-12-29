@@ -13,20 +13,48 @@ import (
 // Select returns the tracks the station's rules let through, and the rules that
 // matched nothing, which are usually misspelled.
 func Select(tracks []Track, s station.Station) (picked []schedule.Track, unused []station.Rule) {
-	include, exclude := matchers(s.Include), matchers(s.Exclude)
-	for _, t := range tracks {
-		names := namesOf(t)
-		included := matchAny(include, t, names)
-		if (included || len(include) == 0) && !matchAny(exclude, t, names) {
-			picked = append(picked, t.Track)
-		}
+	found := Match(tracks, s)
+	for _, t := range found.Tracks {
+		picked = append(picked, t.Track)
 	}
-	for _, m := range slices.Concat(include, exclude) {
-		if m.matches == 0 {
-			unused = append(unused, m.rule)
+	counts := slices.Concat(found.Include, found.Exclude)
+	for i, r := range slices.Concat(s.Include, s.Exclude) {
+		if counts[i] == 0 {
+			unused = append(unused, r)
 		}
 	}
 	return picked, unused
+}
+
+// Matches is what a station's rules find.
+type Matches struct {
+	// Tracks are the ones the station plays.
+	Tracks []Track
+	// Include and Exclude count the tracks each rule matches, in rule order.
+	Include, Exclude []int
+}
+
+// Match tries a station's rules on tracks.
+func Match(tracks []Track, s station.Station) Matches {
+	include, exclude := matchers(s.Include), matchers(s.Exclude)
+	var found Matches
+	for _, t := range tracks {
+		names := namesOf(t)
+		included, excluded := matchAny(include, t, names), matchAny(exclude, t, names)
+		if (included || len(include) == 0) && !excluded {
+			found.Tracks = append(found.Tracks, t)
+		}
+	}
+	found.Include, found.Exclude = counts(include), counts(exclude)
+	return found
+}
+
+func counts(ms []*matcher) []int {
+	counts := make([]int, len(ms))
+	for i, m := range ms {
+		counts[i] = m.matches
+	}
+	return counts
 }
 
 // names holds a track's tags in the form they are compared in.

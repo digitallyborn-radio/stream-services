@@ -3,6 +3,8 @@ package station
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +66,37 @@ func TestRulesSearchTheWholeLibraryByDefault(t *testing.T) {
 func TestExampleConfigIsValid(t *testing.T) {
 	if _, err := Load("../../config/stations.example.json"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFormatKeepsStations(t *testing.T) {
+	raw := `{"stations":[
+		{"id":"a","name":"Rock & Roll","epoch":"2026-01-01T00:00:00Z","include":[{"genre":["R&B"],"from_year":1980}],"exclude":[{"path":["x/y"]}]},
+		{"id":"b","name":"B","tracks_dir":"b","epoch":"2026-01-01T00:00:00Z","disabled":true}]}`
+	want, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := Format(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(written)
+	if err != nil || !reflect.DeepEqual(got, want) || !strings.Contains(string(written), "Rock & Roll") || strings.Contains(string(written), `"tracks_dir": ""`) {
+		t.Errorf("got %v:\n%s", err, written)
+	}
+}
+
+func TestParseSaysWhereTheMistakeIs(t *testing.T) {
+	for body, want := range map[string]string{
+		"":                             "empty",
+		"{\n\"stations\": [\n":         "ends too early",
+		"{\n\"stations\": [\n{]}":      "line 3",
+		"{\n\"stations\": \"none\"\n}": "line 2",
+		`{"station": []}`:              `unknown field "station"`,
+	} {
+		if _, err := Parse([]byte(body)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", body, err, want)
+		}
 	}
 }

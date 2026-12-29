@@ -13,12 +13,13 @@ Scope comes from Stage 1 in `BETA-ROADMAP.md` (`internal-docs` repo): several st
 - Scale to zero: a station's encoder runs only while someone is listening
 - Now playing: the current track only, in the stream and in the station list
 - Station list and streams for `listener-web`
+- An admin site for building stations, apart from everything listeners can reach
+- An invalid station file leaves the stations as they were, as long as nothing restarts
 
 ## Stage 1, not built yet
 
 - **Ad breaks.** House ads placed at slots the schedule defines. An ad is another piece of audio decoded into the same encoder, so it fits where `stream.Run` moves to the next track. The slots have to be part of the schedule's timing, or position stops being a function of the clock.
 - **Strict playback rules.** The repeat limits are for better listening and give way on small stations. Statutory licensing would need the performance complement as a hard rule, including for tracks whose tags don't name an artist.
-- **Surviving an invalid station file.** While `stations.json` is invalid, even briefly during a save, the gateway answers 503 for the station list and every playlist, though the worker keeps its current stations. The gateway could keep using the last valid list too.
 - **Alerting on dead air**, beyond a log line.
 
 ## Rules every feature has to respect
