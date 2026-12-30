@@ -49,7 +49,7 @@ type stationList struct {
 
 func newHandler(files *store, library *catalog, spots *adStore, historyDir, workerURL string, artists http.Handler, users map[string]bool) http.Handler {
 	api := http.NewServeMux()
-	spots.routes(api)
+	spots.routes(api, workerURL)
 
 	api.HandleFunc("GET /api/stations", func(w http.ResponseWriter, r *http.Request) {
 		list := stationList{Stations: []listed{}}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/digitallyborn-radio/stream-services/internal/ads"
+	"github.com/digitallyborn-radio/stream-services/internal/history"
 	"github.com/digitallyborn-radio/stream-services/internal/library"
 	"github.com/digitallyborn-radio/stream-services/internal/station"
 	"github.com/digitallyborn-radio/stream-services/internal/tag"
@@ -74,8 +75,9 @@ type adRun struct {
 	Station     string    `json:"station"`
 	StationName string    `json:"station_name"`
 	At          time.Time `json:"at"`
-	// Listeners is missing until the run is over and they have been counted.
-	Listeners *int `json:"listeners,omitempty"`
+	Listeners   int       `json:"listeners"`
+	// Counting is set until the worker has recorded the final number.
+	Counting bool `json:"counting,omitempty"`
 }
 
 func versionOfAd(a ads.Ad) string {
@@ -110,7 +112,32 @@ func (s *adStore) refresh() (err error) {
 	return s.plays.Refresh()
 }
 
-func (s *adStore) report(now time.Time) (adReport, error) {
+// countingTime is how long after a run began its listeners may still change. The
+// worker takes less than that to record the final number.
+const countingTime = 10 * time.Minute
+
+// soFar counts the listeners of the runs that the worker is still counting.
+// recent is what the listening history may not have yet.
+func (s *adStore) soFar(now time.Time, recent []history.Performance) (func(ads.Run) int, error) {
+	performances, err := history.Read(s.recordDir, now.Add(-countingTime), now, recent)
+	if err != nil {
+		return nil, err
+	}
+	return func(run ads.Run) int {
+		heard := make(map[string]bool)
+		for _, p := range performances {
+			// Listeners are a few segments behind the schedule. An ad never runs
+			// twice on a station within this time.
+			behind := p.TrackStarted.Sub(run.At)
+			if p.Track.Ad == run.Ad && p.Station == run.Station && behind >= 0 && behind < 5*time.Minute {
+				heard[p.Listener] = true
+			}
+		}
+		return len(heard)
+	}, nil
+}
+
+func (s *adStore) report(now time.Time, recent []history.Performance) (adReport, error) {
 	report := adReport{Ads: []listedAd{}}
 	list, err := ads.Load(s.dir)
 	if err != nil {
@@ -121,6 +148,10 @@ func (s *adStore) report(now time.Time) (adReport, error) {
 	if err := s.refresh(); err != nil {
 		return report, err
 	}
+	soFar, err := s.soFar(now, recent)
+	if err != nil {
+		return report, err
+	}
 	var all []adRun
 	of := make(map[string][]adRun)
 	totals := make(map[string]map[string]*adOnStation) // by ad and station
@@ -128,9 +159,13 @@ func (s *adStore) report(now time.Time) (adReport, error) {
 		for _, r := range runs {
 			run := adRun{Ad: r.Ad, Name: r.Name, Station: r.Station, StationName: r.StationName, At: r.At}
 			listeners, known := s.plays.Of(r)
-			if known {
-				run.Listeners = &listeners
+			if !known {
+				run.Counting = true
+				if now.Sub(r.At) < countingTime {
+					listeners = soFar(r)
+				}
 			}
+			run.Listeners = listeners
 			all, of[r.Ad] = append(all, run), append(of[r.Ad], run)
 			if totals[r.Ad] == nil {
 				totals[r.Ad] = make(map[string]*adOnStation)
@@ -229,9 +264,14 @@ func (s *adStore) edit(change func([]ads.Ad) ([]ads.Ad, error)) error {
 	return nil
 }
 
-func (s *adStore) routes(api *http.ServeMux) {
+func (s *adStore) routes(api *http.ServeMux, workerURL string) {
 	api.HandleFunc("GET /api/ads", func(w http.ResponseWriter, r *http.Request) {
-		report, err := s.report(time.Now())
+		// Before reading the history, so that nothing saved in between is missed.
+		var current audience
+		if err := ask(r.Context(), workerURL+"/audience", &current); err != nil {
+			slog.Error("asking the worker about its audience", "error", err)
+		}
+		report, err := s.report(time.Now(), current.Performances)
 		if err != nil {
 			fail(w, err)
 			return

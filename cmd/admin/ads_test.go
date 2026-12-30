@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/digitallyborn-radio/stream-services/internal/ads"
+	"github.com/digitallyborn-radio/stream-services/internal/history"
 )
 
 func TestManagingAds(t *testing.T) {
@@ -100,7 +101,7 @@ func TestManagingAds(t *testing.T) {
 	if after.State != ads.Finished || after.adTotals != (adTotals{3, 1, 4}) || after.Stations[0].ID != "jazz" || after.Stations[0].adTotals != (adTotals{2, 0, 0}) || after.Stations[0].Name != "Name" {
 		t.Errorf("after three runs: %+v", after)
 	}
-	if l := after.Latest; len(l) != 3 || l[0].Listeners != nil || *l[1].Listeners != 4 || *l[2].Listeners != 0 {
+	if l := after.Latest; len(l) != 3 || !l[0].Counting || l[0].Listeners != 0 || l[1].Counting || l[1].Listeners != 4 || l[2].Listeners != 0 {
 		t.Errorf("latest: %+v", l)
 	}
 
@@ -126,6 +127,38 @@ func TestManagingAds(t *testing.T) {
 	newAdStore(s.ads.dir, s.history)
 	if w := s.call("GET", "/api/ads/audio/"+uploaded.Audio, ""); w.Code != 404 {
 		t.Errorf("old audio: %d", w.Code)
+	}
+}
+
+// The final number takes a while, and until then the page must not say that
+// nobody listened.
+func TestListenersCountRightAway(t *testing.T) {
+	s := newSite(t)
+	now := time.Now()
+	runs, err := ads.ReadRuns(filepath.Join(s.history, ads.RunsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, station := range []string{"jazz", "rock"} {
+		if err := runs.Add(ads.Run{Ad: "x", Station: station, At: now.Add(-40 * time.Second), DurationMS: 10_000}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hearing := func(listener, ad string) history.Performance {
+		p := history.Performance{Listener: listener, Started: now.Add(-20 * time.Second), Ended: now.Add(-10 * time.Second)}
+		p.Station, p.Track.Ad, p.TrackStarted = "jazz", ad, now.Add(-22*time.Second)
+		return p
+	}
+	// One is saved already, another one is not.
+	if err := history.Append(s.history, []history.Performance{hearing("a", "x")}); err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.ads.report(now, []history.Performance{hearing("a", "x"), hearing("b", "x"), hearing("c", "other")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := report.Latest; len(l) != 2 || l[0].Station != "jazz" || l[0].Listeners != 2 || !l[0].Counting || l[1].Listeners != 0 {
+		t.Errorf("got %+v", l)
 	}
 }
 

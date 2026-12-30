@@ -825,7 +825,7 @@ const tagKey = (name) => {
 };
 const sameTag = (a, b) => tagKey(a) === tagKey(b);
 
-const heardBy = ({ listeners }) => (listeners === undefined ? "Not counted yet" : number(listeners));
+const heardBy = ({ listeners, counting }) => number(listeners) + (counting ? " so far" : "");
 
 const runsOf = ({ ad, runs }) => (ad.max_runs ? `${number(runs)} of ${plural(ad.max_runs, "run")}` : plural(runs, "run"));
 
@@ -857,7 +857,7 @@ async function adsPage(signal) {
     el("details", { className: "counting small" }, el("summary", {}, "How ads are played and counted"),
       el("p", {}, "Ads play between tracks, never over one. The music waits and then goes on with the next track. Listeners see “Advertisement”, not the ad's name."),
       el("p", {}, "A run is an ad going out once on one station. Stations keep to their schedule when nobody is listening, and so do their ads, so runs that nobody hears count towards the total too."),
-      el("p", {}, "Listeners are the tune-ins that heard at least a part of the ad. They are counted about a minute and a half after it ends. The times are when the station played it, and listeners hear it some 20 seconds later."),
+      el("p", {}, "Listeners are the tune-ins that heard at least a part of the ad. They show “so far” until about a minute and a half after it ends, when the number is final. The times are when the station played it, and listeners hear it some 20 seconds later."),
       el("p", {}, "At most two ads play in a row, with at least 10 minutes of music before the next. If more are due, the one that has waited longest goes first, so with many ads on a station each runs less often than its rate.")));
   const timer = setInterval(() => draw().catch(() => {}), REFRESH_MS);
   signal.addEventListener("abort", () => clearInterval(timer));
@@ -1052,9 +1052,11 @@ async function adPage(signal, id) {
       }, "Delete ad") : null));
 
   const names = new Map(known);
+  const aside = el("aside", { className: "preview", "aria-label": "Runs" });
   page.replaceChildren(
     el("div", { className: "title" }, el("h1", {}, id ? listed.ad.name : "New ad")),
-    el("div", { className: "builder" }, form, el("aside", { className: "preview", "aria-label": "Runs" }, el("h2", {}, "Runs"),
+    el("div", { className: "builder" }, form, aside));
+  const showRuns = (listed) => aside.replaceChildren(el("h2", {}, "Runs"),
       ...(listed ? [
         el("p", { className: "count" }, runsOf(listed)),
         el("p", { className: "muted" }, stateNames[listed.state]),
@@ -1066,7 +1068,17 @@ async function adPage(signal, id) {
           el("h3", {}, "Latest"),
           table([text("Played"), amount("Listeners")],
             listed.latest.map((run) => [twoLines(moment(run.at), names.get(run.station) ?? run.station_name), heardBy(run)])),
-        ] : [])] : [el("p", { className: "muted" }, "They appear here once the ad has played.")]))));
+        ] : [])] : [el("p", { className: "muted" }, "They appear here once the ad has played.")]));
+  showRuns(listed);
+  if (id) {
+    const timer = setInterval(async () => {
+      try {
+        const now = (await request("GET", "api/ads", null, signal)).ads.find((l) => l.ad.id === id);
+        if (now) showRuns(now);
+      } catch { /* the next try may work */ }
+    }, REFRESH_MS);
+    signal.addEventListener("abort", () => clearInterval(timer));
+  }
   changed();
   if (!id) name.focus();
 }
