@@ -48,8 +48,9 @@ func newAudience(dir string, idleAfter, segment time.Duration, codes func(contex
 	}
 }
 
-// heard records that a listener is hearing a channel right now.
-func (a *audience) heard(stationID, id string, ch *channel) {
+// heard records that a listener is hearing a channel right now. Only what is
+// known about the client when they tune in is kept.
+func (a *audience) heard(stationID, id string, ch *channel, client history.Client) {
 	at := ch.schedule()
 	if at == nil {
 		return
@@ -64,7 +65,7 @@ func (a *audience) heard(stationID, id string, ch *channel) {
 		l = nil
 	}
 	if l == nil {
-		l = &listener{channel: ch, hearing: history.Performance{Airing: at(now), Listener: id, TunedIn: now, Started: now}}
+		l = &listener{channel: ch, hearing: history.Performance{Airing: at(now), Client: client, Listener: id, TunedIn: now, Started: now}}
 		a.listeners[key] = l
 	}
 	if l.channel != ch {

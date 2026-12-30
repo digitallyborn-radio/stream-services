@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitallyborn-radio/stream-services/internal/history"
 	"github.com/digitallyborn-radio/stream-services/internal/station"
 	"github.com/digitallyborn-radio/stream-services/internal/stream"
 )
@@ -107,7 +108,8 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 			// A playlist that is still fresh rides out a short interruption,
 			// such as an encoder restarting.
 			listener := r.URL.Query().Get("listener")
-			err := listen(r.Context(), workerURL, id, listener)
+			client := clientOf(r)
+			err := listen(r.Context(), workerURL, id, listener, client)
 			if err != nil && !stream.Fresh(filepath.Join(hlsRoot, id)) {
 				slog.Warn("station can't be played", "station", id, "error", err)
 				w.Header().Set("Retry-After", "2")
@@ -117,7 +119,7 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 			// Players make separate requests that nothing ties together, so
 			// each one gets an address of its own for the rest of them.
 			if listener == "" {
-				fmt.Fprint(w, stream.MasterPlaylist(stream.PlaylistFile+"?listener="+rand.Text()))
+				fmt.Fprint(w, stream.MasterPlaylist(playlistAddress(stream.PlaylistFile, rand.Text(), client)))
 				return
 			}
 		}
@@ -174,10 +176,18 @@ func status(ctx context.Context, workerURL string) (map[string]station.Status, e
 
 // listen reports a listener to the worker and returns once the station plays.
 // Without a listener it only starts the station.
-func listen(ctx context.Context, workerURL, id, listener string) error {
+func listen(ctx context.Context, workerURL, id, listener string, client history.Client) error {
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
-	response, err := call(ctx, http.MethodPost, workerURL+"/listen/"+id+"?listener="+url.QueryEscape(listener))
+	query := url.Values{
+		"listener": {listener},
+		"visitor":  {client.Visitor},
+		"device":   {client.Device},
+		"system":   {client.System},
+		"app":      {client.App},
+		"country":  {client.Country},
+	}
+	response, err := call(ctx, http.MethodPost, workerURL+"/listen/"+id+"?"+query.Encode())
 	if err != nil {
 		return err
 	}

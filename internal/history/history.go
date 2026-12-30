@@ -43,9 +43,23 @@ type Airing struct {
 	TrackEnds    time.Time `json:"track_ends"`
 }
 
+// Client is what a listener's player says about itself, as far as it is known.
+// Addresses are never recorded.
+type Client struct {
+	// Visitor is a random ID that the web player keeps in the browser, so it
+	// stands for a browser and not for a person. Other players have none.
+	Visitor string `json:"visitor,omitempty"`
+	Device  string `json:"device,omitempty"`
+	System  string `json:"system,omitempty"`
+	App     string `json:"app,omitempty"`
+	// Country is a two-letter code. Cloudflare adds XX for unknown and T1 for Tor.
+	Country string `json:"country,omitempty"`
+}
+
 // Performance is one listener hearing an airing, or part of it.
 type Performance struct {
 	Airing
+	Client Client `json:"client,omitzero"`
 	// Listener is random and new each time someone tunes in. It says nothing
 	// about who they are.
 	Listener string    `json:"listener"`

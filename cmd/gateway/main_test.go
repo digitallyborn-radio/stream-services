@@ -81,6 +81,12 @@ func TestGateway(t *testing.T) {
 	// Without a listener ID, a player is sent on to an address with a new one.
 	address := regexp.MustCompile(`(?m)^stream\.m3u8\?listener=([A-Z2-7]{26})$`)
 	seen := make(map[string]bool)
+	visitor := strings.Repeat("0f", 16)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/hls/live/stream.m3u8?visitor="+visitor, nil))
+	if !strings.Contains(w.Body.String(), "&visitor="+visitor+"\n") {
+		t.Errorf("the visitor isn't passed on: %s", w.Body)
+	}
 	for range 2 {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", "/hls/live/stream.m3u8", nil))
@@ -92,7 +98,7 @@ func TestGateway(t *testing.T) {
 	}
 
 	worker.Close()
-	w := httptest.NewRecorder()
+	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest("GET", "/stations", nil))
 	if w.Code != 200 || strings.Contains(w.Body.String(), `"on_air":true`) {
 		t.Errorf("without a worker: got %d %s, want every station off air", w.Code, w.Body)

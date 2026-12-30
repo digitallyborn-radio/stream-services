@@ -231,6 +231,8 @@ select {
 .tiles dd { margin: 0; font-size: 1.75rem; font-weight: 600; }
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 2rem; }
 .charts > * { min-width: 0; }
+.report .tiles { margin: 1rem 0 2rem; }
+.report section > .charts, .report section > details { margin-bottom: 2rem; }
 figure { margin: 0; }
 figcaption { margin-bottom: 1.25rem; font-weight: 600; font-size: 0.95rem; }
 .plot { position: relative; display: flex; height: 10rem; margin-left: 3.75rem; }

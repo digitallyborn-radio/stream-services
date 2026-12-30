@@ -192,8 +192,15 @@ func (cs *channels) handler(a *audience) http.Handler {
 			http.Error(w, "not on air", http.StatusServiceUnavailable)
 			return
 		}
-		if id := r.URL.Query().Get("listener"); listenerID.MatchString(id) {
-			a.heard(r.PathValue("station"), id, c)
+		query := r.URL.Query()
+		if id := query.Get("listener"); listenerID.MatchString(id) {
+			a.heard(r.PathValue("station"), id, c, history.Client{
+				Visitor: query.Get("visitor"),
+				Device:  query.Get("device"),
+				System:  query.Get("system"),
+				App:     query.Get("app"),
+				Country: query.Get("country"),
+			})
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})

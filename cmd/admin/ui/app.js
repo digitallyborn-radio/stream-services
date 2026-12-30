@@ -572,7 +572,7 @@ function partName(part, hourly) {
 
 // columns draws one measure over time. The table below the charts has the same
 // numbers for those who can't see or point at them.
-function columns(title, { parts, hourly }, value, format, axis) {
+function columns(title, { parts, hourly }, value, format, axis, name = (part) => partName(part, hourly)) {
   const top = axis(Math.max(...parts.map(value)));
   const tip = el("div", { className: "tip small", hidden: true });
   const plot = el("div", { className: "plot" },
@@ -587,7 +587,7 @@ function columns(title, { parts, hourly }, value, format, axis) {
     const slot = el("div", {
       className: "slot",
       onpointerenter: () => {
-        tip.replaceChildren(el("strong", {}, format(value(part))), ` ${partName(part, hourly)}`);
+        tip.replaceChildren(el("strong", {}, format(value(part))), ` ${name(part)}`);
         tip.hidden = false;
         // Next to the bar, but never past the edge of the chart.
         const middle = slot.offsetLeft + slot.offsetWidth / 2 - tip.offsetWidth / 2;
@@ -600,7 +600,7 @@ function columns(title, { parts, hourly }, value, format, axis) {
   plot.append(...bars, tip);
   const every = Math.ceil(parts.length / 6);
   const labels = el("div", { className: "times small muted" }, ...parts.filter((_, i) => i % every === 0).map((part) => {
-    const label = el("span", {}, partName(part, hourly));
+    const label = el("span", {}, name(part));
     label.style.left = `${((parts.indexOf(part) + 0.5) / parts.length) * 100}%`;
     return label;
   }));
@@ -631,11 +631,12 @@ function twoLines(first, second) {
   return second ? el("span", {}, first, el("br"), el("span", { className: "small muted" }, second)) : first;
 }
 
+const tile = (name, value) => el("div", {}, el("dt", { className: "small muted" }, name), el("dd", {}, value));
+
 function listeningReport(report) {
   const { total, parts, hourly, stations, tracks, artists, plays } = report;
   const now = el("p", {}, nowListening(report.now, stations));
   if (!total.plays) return [now, el("p", { className: "muted" }, "Nobody listened in this period, or it was before the history began.")];
-  const tile = (name, value) => el("div", {}, el("dt", { className: "small muted" }, name), el("dd", {}, value));
   const time = (started) => new Date(started).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   return [
     now,
@@ -645,7 +646,7 @@ function listeningReport(report) {
       tile("Most at the same time", number(total.peak)),
       tile("Tracks played", number(total.plays))),
     el("div", { className: "charts" },
-      columns("Listening time", report, (p) => p.hours, duration, (max) => (max > 1 ? scale(max) : scale(max * 60) / 60)),
+      columns("Listening time", report, (p) => p.hours, duration, hoursAxis),
       columns("Most listeners at the same time", report, (p) => p.peak, number, (max) => scale(max, true))),
     el("details", { id: "numbers" }, el("summary", {}, hourly ? "Numbers by hour" : "Numbers by day"),
       table([text(hourly ? "Hour" : "Day"), amount("Listening time"), amount("Tune-ins"), amount("Most at once"), amount("Tracks")],
@@ -658,12 +659,47 @@ function listeningReport(report) {
         table([text("Track"), amount("Listening time")], tracks.map((t) => [twoLines(t.name, t.by), duration(t.hours)]))),
       el("section", {}, el("h2", {}, "Most heard artists"),
         table([text("Artist"), amount("Listening time")], artists.map((a) => [a.name, duration(a.hours)])))),
+    listenersReport(report),
     el("section", {}, el("h2", {}, "What played"),
       el("p", { className: "small muted" }, "Tracks that at least one person heard, latest first.",
         plays.length < total.plays ? ` These are the last ${number(plays.length)} of ${number(total.plays)}.` : ""),
       table([text("Started"), text("Track"), text("Station"), amount("Listeners")],
         plays.map((p) => [time(p.started), twoLines(p.title, [p.artist, p.album].filter(Boolean).join(" · ")), p.station_name, number(p.listeners)]))),
   ].filter(Boolean);
+}
+
+const visitNames = ["Under 1 min", "1 to 10 min", "10 to 30 min", "30 to 60 min", "1 to 3 h", "Over 3 h"];
+const visitLabels = ["<1", "1–10", "10–30", "30–60", "60–180", ">180"]; // these fit under the bars on a phone
+const hoursAxis = (max) => (max > 1 ? scale(max) : scale(max * 60) / 60);
+
+function countryName(code) {
+  if (code === "T1") return "Tor network";
+  if (code === "XX" || code === "Unknown") return "Unknown";
+  return new Intl.DisplayNames(undefined, { type: "region" }).of(code) ?? code;
+}
+
+function listenersReport({ about, total }) {
+  const several = chosen.days > 1;
+  const breakdown = (title, heading, groups, name = (n) => n) => el("section", {}, el("h3", {}, title),
+    table([text(heading), amount("Tune-ins"), amount("Listening time")], groups.map((g) => [name(g.name), number(g.tune_ins), duration(g.hours)])));
+  return el("section", {}, el("h2", {}, "About the listeners"),
+    el("dl", { className: "tiles" },
+      tile("Browsers", number(total.browsers)),
+      several ? tile("Came back another day", number(about.returned)) : "",
+      tile("Typical visit", duration(about.typical_visit))),
+    el("div", { className: "charts" },
+      columns("Listening time by hour of the day", { parts: about.clock.map((hours, hour) => ({ hours, hour })) }, (p) => p.hours, duration, hoursAxis,
+        (p) => new Date(2026, 0, 1, p.hour).toLocaleTimeString(undefined, { hour: "numeric" })),
+      columns("Tune-ins by length in minutes", { parts: about.visits.map((count, i) => ({ count, name: visitLabels[i] })) }, (p) => p.count, number, (max) => scale(max, true), (p) => p.name)),
+    el("details", { id: "about-numbers" }, el("summary", {}, "Numbers by hour and length"),
+      el("div", { className: "charts" },
+        table([text("Hour of the day"), amount("Listening time")], about.clock.map((hours, hour) => [new Date(2026, 0, 1, hour).toLocaleTimeString(undefined, { hour: "numeric" }), hours]).filter(([, hours]) => hours).map(([hour, hours]) => [hour, duration(hours)])),
+        table([text("Length"), amount("Tune-ins")], about.visits.map((count, i) => [visitNames[i], number(count)])))),
+    el("div", { className: "charts" },
+      breakdown("Devices", "Device", about.devices),
+      breakdown("Apps", "App", about.apps),
+      breakdown("Systems", "System", about.systems),
+      breakdown("Countries", "Country", about.countries, countryName)));
 }
 
 async function listeningPage(signal) {
@@ -685,9 +721,9 @@ async function listeningPage(signal) {
       station.replaceChildren(...options.map(([id, name]) => el("option", { value: id }, name)));
     }
     station.value = chosen.station;
-    const numbersOpen = box.querySelector("#numbers")?.open;
+    const opened = [...box.querySelectorAll("details[open]")].map((d) => d.id);
     box.replaceChildren(...listeningReport(report));
-    if (numbersOpen) box.querySelector("#numbers")?.setAttribute("open", "");
+    for (const id of opened) box.querySelector(`#${id}`)?.setAttribute("open", "");
     box.removeAttribute("aria-busy");
   };
   const choose = () => {
@@ -711,7 +747,8 @@ async function listeningPage(signal) {
     box,
     el("details", { className: "counting small" }, el("summary", {}, "How listeners are counted"),
       el("p", {}, "Each press of play is one tune-in. Players can't be told apart beyond that, so someone who stops and starts again, or changes station, counts again. An interruption of less than a minute doesn't, if the player carries on by itself."),
-      el("p", {}, "Only a random number is kept for each tune-in: no names, addresses or devices.")));
+      el("p", {}, "The web player keeps a random number in the browser, which is how Browsers and Came back are counted. One person with a phone and a computer is two browsers, and clearing the browser's data makes a new one. Apps such as VLC aren't counted there."),
+      el("p", {}, "The kind of device, app and system are what the player says about itself. The country comes from Cloudflare, so it is unknown for anyone who doesn't connect through it. Names and addresses aren't recorded.")));
   const timer = setInterval(() => {
     // Not while someone is pointing at a chart or using something in the report.
     if (!box.matches(":hover, :focus-within")) draw().catch(() => {});

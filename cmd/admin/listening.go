@@ -58,11 +58,15 @@ type summary struct {
 	Tracks   []named        `json:"tracks"`
 	Artists  []named        `json:"artists"`
 	Plays    []play         `json:"plays"` // latest first
+	About    about          `json:"about"`
 }
 
 type amount struct {
 	Hours   float64 `json:"hours"`
 	TuneIns int     `json:"tune_ins"`
+	// Browsers counts those with the web player. Other players can't be
+	// recognized when they come back.
+	Browsers int `json:"browsers"`
 	// Peak is the most who listened at the same time.
 	Peak int `json:"peak"`
 	// Plays counts a track once, however many heard it.
@@ -143,6 +147,7 @@ func summarize(performances []history.Performance, p period, station string) sum
 		}
 	}
 	s.Plays = plays(performances)
+	s.About = describe(performances, p.from.Location())
 	return s
 }
 
@@ -172,15 +177,19 @@ func measure(performances []history.Performance) amount {
 		by int
 	}
 	var (
-		length  time.Duration
-		tuneIns = make(map[tuneIn]bool)
-		airings = make(map[airing]bool)
-		changes []change
+		length   time.Duration
+		tuneIns  = make(map[tuneIn]bool)
+		airings  = make(map[airing]bool)
+		browsers = make(map[string]bool)
+		changes  []change
 	)
 	for _, p := range performances {
 		length += p.Ended.Sub(p.Started)
 		tuneIns[tuneInOf(p)] = true
 		airings[airingOf(p)] = true
+		if p.Client.Visitor != "" {
+			browsers[p.Client.Visitor] = true
+		}
 		changes = append(changes, change{p.Started, 1}, change{p.Ended, -1})
 	}
 	// Leaving comes before arriving, because someone who hears two tracks in a
@@ -191,7 +200,7 @@ func measure(performances []history.Performance) amount {
 		listening += c.by
 		peak = max(peak, listening)
 	}
-	return amount{length.Hours(), len(tuneIns), peak, len(airings)}
+	return amount{length.Hours(), len(tuneIns), len(browsers), peak, len(airings)}
 }
 
 // group measures the performances that share an ID, the most listened to first.

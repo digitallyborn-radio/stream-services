@@ -134,9 +134,15 @@ The worker records every track that someone hears. The admin site shows it on it
 - Someone has listened until their player's last request plus one segment.
 - When someone hears a track is worked out for a player three segments behind the schedule. One that is further behind is recorded a few seconds early.
 
-IDs are random and no address or device is recorded. The gateway has no login, so anyone who can reach it could inflate the numbers.
+**About the listeners.** Each line also has what the player says about itself:
 
-**Storage.** `history/` is a Docker volume with a file per UTC day, `2026-01-31.jsonl`. Each line is one listener hearing one track: when they tuned in, started and stopped hearing it, when the track itself began and would end, and a copy of the station's name and the track's path, title, artist, album, genre, year, ISRC and label. It is a copy because stations and tags change, and what played can't be worked out afterwards. Lines are only added, never changed or removed.
+- The kind of device, the system and the app, worked out from the `User-Agent` header. The header itself isn't kept. Safari plays through a part of the system that doesn't name the app.
+- A random `visitor` ID that `listener-web` keeps in the browser and adds to the stream's address. It shows when a browser comes back. Other players have none.
+- The country, from Cloudflare's `CF-IPCountry` header. It is only there for people who connect through Cloudflare with IP Geolocation turned on.
+
+Addresses are never recorded. The gateway has no login, so anyone who can reach it could inflate the numbers.
+
+**Storage.** `history/` is a Docker volume with a file per UTC day, `2026-01-31.jsonl`. Each line is one listener hearing one track: when they tuned in, started and stopped hearing it, when the track itself began and would end, and what is known about the player, and a copy of the station's name and the track's path, title, artist, album, genre, year, ISRC and label. It is a copy because stations and tags change, and what played can't be worked out afterwards. Lines are only added, never changed or removed.
 
 A line is written when the track or the listener's visit ends. A deploy saves everything first, but a crash loses the track in progress. **Nothing can recreate this volume**, so don't run `docker compose down -v`. To copy it out:
 

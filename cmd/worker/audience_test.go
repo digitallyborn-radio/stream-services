@@ -12,6 +12,8 @@ import (
 	"github.com/digitallyborn-radio/stream-services/internal/station"
 )
 
+var phone = history.Client{Visitor: "v", Device: "Phone", Country: "US"}
+
 // newChannel plays tracks of 100 seconds, starting with the first one now.
 func newChannel(t *testing.T, name string) *channel {
 	var tracks []library.Track
@@ -49,7 +51,7 @@ func (a *audience) saved(t *testing.T) []history.Performance {
 // listenFor fetches the playlist every segment for a while.
 func listenFor(a *audience, ch *channel, id string, d time.Duration) {
 	for end := time.Now().Add(d); !time.Now().After(end); time.Sleep(6 * time.Second) {
-		a.heard("one", id, ch)
+		a.heard("one", id, ch, phone)
 	}
 }
 
@@ -75,7 +77,7 @@ func TestEveryTrackHeardIsRecorded(t *testing.T) {
 			if p.Started.Sub(start) != want.started || p.Ended.Sub(start) != want.ended || p.TrackStarted.Sub(start) != want.trackStarted {
 				t.Errorf("%d: from %v to %v, track from %v, want %v", i, p.Started.Sub(start), p.Ended.Sub(start), p.TrackStarted.Sub(start), want)
 			}
-			if !p.TunedIn.Equal(start) || p.Listener != "me" || p.StationName != "One" || p.TrackEnds.Sub(p.TrackStarted) != 100*time.Second {
+			if !p.TunedIn.Equal(start) || p.Listener != "me" || p.Client != phone || p.StationName != "One" || p.TrackEnds.Sub(p.TrackStarted) != 100*time.Second {
 				t.Errorf("%d: got %+v", i, p)
 			}
 			if tr := p.Track; tr.Path != "Miles/"+tr.Title || tr.Genre != "Jazz" || tr.Year != 1959 || tr.ISRC != "code of "+tr.Path {
@@ -88,14 +90,14 @@ func TestEveryTrackHeardIsRecorded(t *testing.T) {
 func TestComingBackAfterTheGracePeriodIsANewListener(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, ch := testAudience(t), newChannel(t, "One")
-		a.heard("one", "me", ch)
+		a.heard("one", "me", ch, phone)
 		time.Sleep(idleAfter - time.Second)
-		a.heard("one", "me", ch) // a short interruption
+		a.heard("one", "me", ch, phone) // a short interruption
 		if len(a.finished) != 0 {
 			t.Error("a short interruption split the performance")
 		}
 		time.Sleep(idleAfter)
-		a.heard("one", "me", ch)
+		a.heard("one", "me", ch, phone)
 		if len(a.finished) != 1 {
 			t.Fatalf("got %+v", a.finished)
 		}
@@ -125,9 +127,9 @@ func TestEditingAStationKeepsItsListeners(t *testing.T) {
 func TestCurrentAudience(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, ch := testAudience(t), newChannel(t, "One")
-		a.heard("one", "leaving", ch)
+		a.heard("one", "leaving", ch, phone)
 		time.Sleep(20 * time.Second)
-		a.heard("one", "here", ch)
+		a.heard("one", "here", ch, phone)
 		c := a.current()
 		if c.Listening["one"] != 1 || len(c.Performances) != 2 {
 			t.Errorf("got %+v, want one listening and both performances", c)
@@ -140,7 +142,7 @@ func TestUnsavedHistoryIsKept(t *testing.T) {
 		a, ch := testAudience(t), newChannel(t, "One")
 		dir := a.dir
 		a.dir = dir + "/missing"
-		a.heard("one", "me", ch)
+		a.heard("one", "me", ch, phone)
 		time.Sleep(time.Second)
 		a.sweep(true)
 		a.save(t.Context())
