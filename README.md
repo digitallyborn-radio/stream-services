@@ -15,12 +15,12 @@ docker volume create catalog-services_audio            # only if catalog-service
 docker compose up -d --build
 ```
 
-Then open `http://localhost:8099/hls/<station id>/stream.m3u8` in an HLS player such as VLC.
+To listen in a player such as VLC, open `http://localhost:8099` followed by a `stream_url` from `http://localhost:8099/stations`. It has to be opened within an hour, see [Protection against copying](#protection-against-copying).
 
 | Endpoint | Returns |
 |---|---|
 | `GET /stations` | Each station's `id`, `name`, `on_air`, `now_playing` and `stream_url`. An idle station is on air, because it plays as soon as someone tunes in |
-| `GET /hls/{station}/stream.m3u8` | The live stream. Each player is sent on to an address of its own, see [Listening history](#listening-history) |
+| `GET /hls/...` | The live streams, through signed links only. Start with a `stream_url` |
 | `GET /healthz` | `ok` while the gateway is up |
 
 ## Stations
@@ -136,6 +136,22 @@ A station without listeners keeps its place in the schedule but runs no encoder.
 - **When it stops:** `IDLE_AFTER_SECONDS` (60 by default) after the last fetch, so a dropped connection or a quick change of station doesn't restart it. It has to be at least four segments long.
 - **How it starts so fast:** the worker keeps each station's schedule in memory and first renders the last three segments at full speed, which is where players begin.
 
+## Protection against copying
+
+Whoever can hear a stream can record it. This makes it harder to copy a lot, or to use the streams outside the player. It isn't encryption or DRM.
+
+- **Signed links.** A `stream_url` from `/stations` works for an hour, and only for tuning in. It leads the player to a playlist and segments with links of its own. Those stop working once the player has been silent for 5 minutes, and after 24 hours in any case. Then the player has to tune in again, which `listener-web` does by itself.
+- **A limit per address.** One address can have `STREAMS_PER_ADDRESS` streams open at once, 10 by default. A stream counts until 20 seconds after the player's last request. Another one gets status 429 and doesn't start its station.
+- **Short-lived files.** A playing station keeps about the last 45 seconds on disk. When it stops for lack of listeners, they are removed at once. Every 10 seconds the worker also removes whatever is more than a minute old, such as audio of stations that were removed.
+
+`LINK_KEY` signs the links. Changing it cuts off everyone who is listening, until their player tunes in again. Without one, that happens on every restart of the gateway.
+
+**Whose address.** The gateway counts by the address a request comes from. Port 8082 isn't published: `listener-web` uses it to pass on its listeners' addresses, and Cloudflare passes them on to `listener-web`. IPv6 addresses count by their /64 network, which is one home. Addresses stay in the gateway's memory, for 5 minutes at most after the last request.
+
+- People who share an address share the limit, such as a household or an office.
+- On this server, Docker sees everyone who connects over Tailscale as one address, so they share one limit.
+- The open streams are only known to one gateway. Several of them would need a shared store.
+
 ## Ads
 
 Ads are uploaded and scheduled on the admin site's Ads page. They play between tracks, and the music waits for them. Listeners see "Advertisement" instead of the ad's name.
@@ -164,7 +180,7 @@ The `ads` volume has the audio and the list, `ads.json`.
 
 The worker records every track that someone hears. The admin site shows it on its Listening page, and nothing on the gateway does.
 
-**Counting.** HLS players make separate requests that nothing ties together, and behind a proxy or home router several people share an address. So the first request for a station's `stream.m3u8` gets a master playlist that leads to `stream.m3u8?listener=<random ID>`, and the player keeps using that address.
+**Counting.** HLS players make separate requests that nothing ties together, and behind a proxy or home router several people share an address. So the address in the station list gets a master playlist that leads to `stream.m3u8?listener=<random ID>`, and the player keeps using that address.
 
 - One ID is one **tune-in**, not one person. Stopping and starting again, reloading the page or changing station is a new one.
 - A gap shorter than `IDLE_AFTER_SECONDS` with the same ID is an interruption. After a longer one the listener has left, and coming back is a new tune-in. A restart of the worker also starts new ones.
@@ -177,7 +193,7 @@ The worker records every track that someone hears. The admin site shows it on it
 - A random `visitor` ID that `listener-web` keeps in the browser and adds to the stream's address. It shows when a browser comes back. Other players have none.
 - The country, from Cloudflare's `CF-IPCountry` header. It is only there for people who connect through Cloudflare with IP Geolocation turned on.
 
-Addresses are never recorded. The gateway has no login, so anyone who can reach it could inflate the numbers.
+Addresses are never recorded. The gateway only keeps them in memory, to limit streams. It has no login, so anyone who can reach it could inflate the numbers.
 
 **Storage.** `history/` is a Docker volume with a file per UTC day, `2026-01-31.jsonl`. Each line is one listener hearing one track: when they tuned in, started and stopped hearing it, when the track itself began and would end, and what is known about the player, and a copy of the station's name and the track's path, title, artist, album, genre, year, ISRC and label. For an upload it has the ID and the rights status at the time instead of a path. It is a copy because stations and tags change, and what played can't be worked out afterwards. Lines are only added, never changed or removed.
 

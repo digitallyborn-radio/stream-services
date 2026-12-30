@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -14,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -28,12 +28,43 @@ import (
 const startTimeout = 8 * time.Second
 
 func main() {
-	handler := newHandler(env("STATIONS_FILE", "/config/stations.json"), env("HLS_ROOT", "/hls"), env("WORKER_URL", "http://worker:8081"))
-	addr := env("LISTEN_ADDR", ":8080")
-	slog.Info("gateway listening", "addr", addr)
-	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	slog.Error("gateway stopped", "error", server.ListenAndServe())
+	limit, err := strconv.Atoi(env("STREAMS_PER_ADDRESS", "10"))
+	if err != nil || limit < 1 {
+		slog.Error("STREAMS_PER_ADDRESS must be a positive whole number")
+		os.Exit(1)
+	}
+	key := os.Getenv("LINK_KEY")
+	if key == "" {
+		slog.Warn("LINK_KEY isn't set, so listeners have to reconnect whenever the gateway restarts")
+	}
+	g := &gateway{
+		stations:  &stationList{path: env("STATIONS_FILE", "/config/stations.json")},
+		hlsRoot:   env("HLS_ROOT", "/hls"),
+		workerURL: env("WORKER_URL", "http://worker:8081"),
+		links:     newLinks(key),
+		streams:   newStreams(limit),
+	}
+	// Anyone can reach the first address. The second isn't published outside
+	// Docker, so that only listener-web can say who a request is from.
+	stopped := make(chan error)
+	for addr, address := range map[string]func(*http.Request) string{
+		env("LISTEN_ADDR", ":8080"):       directAddress,
+		env("PROXY_LISTEN_ADDR", ":8082"): proxiedAddress,
+	} {
+		server := &http.Server{Addr: addr, Handler: g.handler(address), ReadHeaderTimeout: 10 * time.Second}
+		slog.Info("gateway listening", "addr", addr)
+		go func() { stopped <- server.ListenAndServe() }()
+	}
+	slog.Error("gateway stopped", "error", <-stopped)
 	os.Exit(1)
+}
+
+type gateway struct {
+	stations  *stationList
+	hlsRoot   string
+	workerURL string
+	links     links
+	streams   *streams
 }
 
 type stationInfo struct {
@@ -46,9 +77,9 @@ type stationInfo struct {
 
 var segmentFile = regexp.MustCompile(`^segment_\d+\.ts$`)
 
-func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
+// handler serves listeners. address says where a request came from.
+func (g *gateway) handler(address func(*http.Request) string) http.Handler {
 	mux := http.NewServeMux()
-	list := &stationList{path: stationsFile}
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok\n"))
@@ -57,12 +88,12 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 	// Never add upcoming tracks here: publishing them in advance would break
 	// the non-interactive webcasting rules (see docs/GOALS.md).
 	mux.HandleFunc("GET /stations", func(w http.ResponseWriter, r *http.Request) {
-		stations, err := list.load()
+		stations, err := g.stations.load()
 		if err != nil {
 			http.Error(w, "station list unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		statuses, err := status(r.Context(), workerURL)
+		statuses, err := status(r.Context(), g.workerURL)
 		if err != nil {
 			slog.Error("asking the worker about its stations", "error", err)
 		}
@@ -72,7 +103,7 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 				ID:        s.ID,
 				Name:      s.Name,
 				Status:    statuses[s.ID],
-				StreamURL: "/hls/" + s.ID + "/" + stream.PlaylistFile,
+				StreamURL: g.links.start(s.ID),
 			})
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -80,50 +111,67 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 		json.NewEncoder(w).Encode(infos)
 	})
 
+	// Tuning in. The player gets a playlist of its own to go on with.
+	mux.HandleFunc("GET /hls/{station}/{start}/"+stream.PlaylistFile, func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("station")
+		if !g.known(w, r, id) {
+			return
+		}
+		if !g.links.checkStart(id, r.PathValue("start")) {
+			refuse(w, errExpired)
+			return
+		}
+		if g.streams.full(address(r)) {
+			refuse(w, errTooMany)
+			return
+		}
+		client := clientOf(r)
+		if !g.playing(w, r, id, "", client) {
+			return
+		}
+		playlistHeaders(w)
+		fmt.Fprint(w, stream.MasterPlaylist(g.links.playlist(id, newPass(), client)))
+	})
+
 	mux.HandleFunc("GET /hls/{station}/{file}", func(w http.ResponseWriter, r *http.Request) {
 		id, file := r.PathValue("station"), r.PathValue("file")
-		switch {
-		case file == stream.PlaylistFile:
-			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			// Two players must never share a listener ID.
-			w.Header().Set("Cache-Control", "no-store")
-		case segmentFile.MatchString(file):
+		if file != stream.PlaylistFile && !segmentFile.MatchString(file) {
+			http.NotFound(w, r)
+			return
+		}
+		if !g.known(w, r, id) {
+			return
+		}
+		pass, ok := g.links.check(r, id, file)
+		if !ok {
+			refuse(w, errExpired)
+			return
+		}
+		if err := g.streams.use(pass, address(r)); err != nil {
+			refuse(w, err)
+			return
+		}
+		path := filepath.Join(g.hlsRoot, id, file)
+		if file != stream.PlaylistFile {
 			w.Header().Set("Content-Type", "video/mp2t")
-		default:
-			http.NotFound(w, r)
-			return
-		}
-		stations, err := list.load()
-		if err != nil {
-			http.Error(w, "station list unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		if !slices.ContainsFunc(stations, func(s station.Station) bool { return s.ID == id }) {
-			http.NotFound(w, r)
+			// A copy in a shared cache would outlive the link and the file.
+			w.Header().Set("Cache-Control", "private, max-age=60")
+			http.ServeFile(w, r, path)
 			return
 		}
 		// Players fetch the playlist again for every segment, so these requests
 		// are what shows that someone is listening.
-		if file == stream.PlaylistFile {
-			// A playlist that is still fresh rides out a short interruption,
-			// such as an encoder restarting.
-			listener := r.URL.Query().Get("listener")
-			client := clientOf(r)
-			err := listen(r.Context(), workerURL, id, listener, client)
-			if err != nil && !stream.Fresh(filepath.Join(hlsRoot, id)) {
-				slog.Warn("station can't be played", "station", id, "error", err)
-				w.Header().Set("Retry-After", "2")
-				http.Error(w, "station is not on air", http.StatusServiceUnavailable)
-				return
-			}
-			// Players make separate requests that nothing ties together, so
-			// each one gets an address of its own for the rest of them.
-			if listener == "" {
-				fmt.Fprint(w, stream.MasterPlaylist(playlistAddress(stream.PlaylistFile, rand.Text(), client)))
-				return
-			}
+		if !g.playing(w, r, id, pass.listener, clientOf(r)) {
+			return
 		}
-		http.ServeFile(w, r, filepath.Join(hlsRoot, id, file))
+		playlist, err := os.ReadFile(path)
+		if err != nil {
+			slog.Error("reading a playlist", "station", id, "error", err)
+			offAir(w)
+			return
+		}
+		playlistHeaders(w)
+		w.Write(g.links.segments(playlist, id, pass))
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +179,54 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// known reports whether there is such a station, and answers the request if not.
+func (g *gateway) known(w http.ResponseWriter, r *http.Request, id string) bool {
+	stations, err := g.stations.load()
+	if err != nil {
+		http.Error(w, "station list unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	if !slices.ContainsFunc(stations, func(s station.Station) bool { return s.ID == id }) {
+		http.NotFound(w, r)
+		return false
+	}
+	return true
+}
+
+// playing reports a listener to the worker and waits until the station plays. It
+// answers the request if it doesn't. A playlist that is still fresh rides out a
+// short interruption, such as an encoder restarting.
+func (g *gateway) playing(w http.ResponseWriter, r *http.Request, id, listener string, client history.Client) bool {
+	err := listen(r.Context(), g.workerURL, id, listener, client)
+	if err == nil || stream.Fresh(filepath.Join(g.hlsRoot, id)) {
+		return true
+	}
+	slog.Warn("station can't be played", "station", id, "error", err)
+	offAir(w)
+	return false
+}
+
+func offAir(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "2")
+	http.Error(w, "station is not on air", http.StatusServiceUnavailable)
+}
+
+func refuse(w http.ResponseWriter, err error) {
+	w.Header().Set("Cache-Control", "no-store")
+	if err == errTooMany {
+		w.Header().Set("Retry-After", strconv.Itoa(int(openFor.Seconds())))
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return
+	}
+	http.Error(w, "this link is not valid or has expired, get a new one from /stations", http.StatusForbidden)
+}
+
+func playlistHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	// Two players must never share a listener ID.
+	w.Header().Set("Cache-Control", "no-store")
 }
 
 // stationList reads the station file. Like the worker, it keeps the last list

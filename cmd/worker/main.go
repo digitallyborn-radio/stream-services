@@ -76,9 +76,10 @@ func main() {
 		slog.Error("control server stopped", "error", server.ListenAndServe())
 		os.Exit(1)
 	}()
-	var saving sync.WaitGroup
+	var saving sync.WaitGroup // and cleaning up
 	saving.Go(func() { audience.run(ctx) })
 	saving.Go(func() { w.ads.run(ctx) })
+	saving.Go(func() { w.cleanUp(ctx) })
 	w.supervise(ctx, env("STATIONS_FILE", "/config/stations.json"))
 	saving.Wait()
 }

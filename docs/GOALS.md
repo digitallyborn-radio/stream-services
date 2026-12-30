@@ -17,6 +17,7 @@ Scope comes from Stage 1 in `BETA-ROADMAP.md` (`internal-docs` repo): several st
 - Listening history: which tracks were heard, when and by how many, shown on the admin site
 - Artist stations that play the approved uploads from `catalog-services`, and nothing else
 - Ads between tracks, scheduled on the admin site by period, station, run rate and total runs
+- Signed links that expire, and a limit on streams per address, against copying
 - An invalid station file leaves the stations as they were, as long as nothing restarts
 
 ## Stage 1, not built yet

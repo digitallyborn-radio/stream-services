@@ -1,15 +1,17 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/digitallyborn-radio/stream-services/internal/history"
 )
 
 func TestGateway(t *testing.T) {
@@ -28,7 +30,7 @@ func TestGateway(t *testing.T) {
 		{"id":"live","name":"Live","tracks_dir":"secret-dir","ad_tags":["secret-tag"],"epoch":"2026-01-01T00:00:00Z"},
 		{"id":"stopped","name":"Stopped","tracks_dir":"b","epoch":"2026-01-01T00:00:00Z"},
 		{"id":"off","name":"Off","tracks_dir":"c","epoch":"2026-01-01T00:00:00Z","disabled":true}]}`)
-	write("hls/live/stream.m3u8", "#EXTM3U")
+	write("hls/live/stream.m3u8", "#EXTM3U\n#EXTINF:6,\nsegment_00001.ts\n")
 	write("hls/live/segment_00001.ts", "audio")
 	write("hls/live/notes.txt", "private")
 	write("hls/off/stream.m3u8", "#EXTM3U")
@@ -51,7 +53,18 @@ func TestGateway(t *testing.T) {
 		}
 	}))
 	defer worker.Close()
-	handler := newHandler(config, filepath.Join(root, "hls"), worker.URL)
+	g := &gateway{stations: &stationList{path: config}, hlsRoot: filepath.Join(root, "hls"), workerURL: worker.URL, links: newLinks("key"), streams: newStreams(3)}
+	handler := g.handler(directAddress)
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w
+	}
+	me := pass{listener: strings.Repeat("A", 26), issued: time.Now()}
+	mine := g.links.playlist("live", me, history.Client{})
+	segment := func(name string) string {
+		return "/hls/live/" + strings.TrimSpace(string(g.links.segments([]byte(name), "live", me)))
+	}
 
 	for _, tc := range []struct {
 		path string
@@ -59,59 +72,99 @@ func TestGateway(t *testing.T) {
 		body string
 	}{
 		{"/healthz", 200, "ok"},
-		{"/stations", 200, `[{"id":"live","name":"Live","on_air":true,"now_playing":{"title":"Song","artist":"Band"},"stream_url":"/hls/live/stream.m3u8"},{"id":"stopped","name":"Stopped","on_air":false,"stream_url":"/hls/stopped/stream.m3u8"}]`},
-		{"/hls/live/stream.m3u8?listener=me", 200, "#EXTM3U"},
-		{"/hls/live/segment_00001.ts", 200, "audio"},
-		{"/hls/live/segment_00009.ts", 404, ""},
+		{mine, 200, "#EXTM3U\n#EXTINF:6,\n" + strings.TrimPrefix(segment("segment_00001.ts"), "/hls/live/")},
+		{segment("segment_00001.ts"), 200, "audio"},
+		{segment("segment_00009.ts"), 404, ""},
 		{"/hls/live/notes.txt", 404, ""},
-		{"/hls/stopped/stream.m3u8", 503, ""},
-		{"/hls/off/stream.m3u8", 404, ""},
+		{g.links.start("stopped"), 503, ""},
+		{g.links.start("off"), 404, ""},
 		{"/hls/live/..%2f..%2fstations.json", 404, ""},
+
+		// Not without a link, nor with one for something else.
+		{"/hls/live/stream.m3u8", 403, ""},
+		{"/hls/live/segment_00001.ts", 403, ""},
+		{strings.Replace(mine, "AAAA", "BBBB", 1), 403, ""},
+		{mine + "&visitor=" + strings.Repeat("0f", 16), 403, ""},
+		{strings.Replace(mine, "stream.m3u8", "segment_00001.ts", 1), 403, ""},
+		{strings.Replace(segment("segment_00001.ts"), "00001", "00002", 1), 403, ""},
+		{strings.Replace(mine, "/live/", "/stopped/", 1), 403, ""},
+		{strings.Replace(g.links.start("live"), "/live/", "/stopped/", 1), 403, ""},
+		{"/hls/live/9999999999-/stream.m3u8", 403, ""},
+		{"/hls/live/x/stream.m3u8", 403, ""},
 	} {
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest("GET", tc.path, nil))
+		w := get(tc.path)
 		if w.Code != tc.code || (tc.body != "" && strings.TrimSpace(w.Body.String()) != tc.body) {
 			t.Errorf("GET %s: got %d %s", tc.path, w.Code, w.Body)
 		}
 	}
-	if !slices.Equal(listened, []string{"me"}) {
+	if !slices.Equal(listened, []string{me.listener}) {
 		t.Errorf("reported %q, want only the one who fetched the playlist", listened)
 	}
 
-	// Without a listener ID, a player is sent on to an address with a new one.
-	address := regexp.MustCompile(`(?m)^stream\.m3u8\?listener=([A-Z2-7]{26})$`)
-	seen := make(map[string]bool)
-	visitor := strings.Repeat("0f", 16)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest("GET", "/hls/live/stream.m3u8?visitor="+visitor, nil))
-	if !strings.Contains(w.Body.String(), "&visitor="+visitor+"\n") {
-		t.Errorf("the visitor isn't passed on: %s", w.Body)
+	var infos []stationInfo
+	if err := json.Unmarshal(get("/stations").Body.Bytes(), &infos); err != nil || len(infos) != 2 {
+		t.Fatalf("station list: %v, %v", infos, err)
 	}
-	for range 2 {
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest("GET", "/hls/live/stream.m3u8", nil))
-		found := address.FindStringSubmatch(w.Body.String())
-		if found == nil || seen[found[1]] || w.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("got %s, %v", w.Body, w.Header())
+	if i := infos[0]; i.ID != "live" || i.Name != "Live" || !i.OnAir || i.NowPlaying == nil || i.NowPlaying.Title != "Song" || infos[1].OnAir {
+		t.Errorf("station list: %+v", infos)
+	}
+	if body := get("/stations").Body.String(); strings.Contains(body, "secret") {
+		t.Errorf("the station list says too much: %s", body)
+	}
+
+	// The link from the list sends each player on to an address of its own.
+	visitor := strings.Repeat("0f", 16)
+	tuneIn := func() string {
+		t.Helper()
+		w := get(infos[0].StreamURL + "?visitor=" + visitor)
+		lines := strings.Fields(w.Body.String())
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("tuning in: got %d %s, %v", w.Code, w.Body, w.Header())
 		}
-		seen[found[1]] = true
+		return lines[len(lines)-1]
+	}
+	first, second, third := tuneIn(), tuneIn(), tuneIn()
+	if first == second || !strings.Contains(first, "visitor="+visitor) {
+		t.Errorf("got %s and %s", first, second)
+	}
+
+	// One is open already, and three may be.
+	for path, want := range map[string]int{first: 200, second: 200} {
+		if w := get(path); w.Code != want {
+			t.Errorf("GET %s: got %d %s", path, w.Code, w.Body)
+		}
+	}
+	for _, path := range []string{third, infos[0].StreamURL} {
+		if w := get(path); w.Code != 429 || w.Header().Get("Retry-After") == "" {
+			t.Errorf("one too many: got %d %s", w.Code, w.Body)
+		}
+	}
+	if w := get(first); w.Code != 200 {
+		t.Errorf("a stream that was open already: got %d %s", w.Code, w.Body)
+	}
+	// Only listener-web can say who a request is from.
+	elsewhere := httptest.NewRequest("GET", third, nil)
+	elsewhere.Header.Set("X-Listener-Address", "203.0.113.7")
+	for want, address := range map[int]func(*http.Request) string{429: directAddress, 200: proxiedAddress} {
+		w := httptest.NewRecorder()
+		g.handler(address).ServeHTTP(w, elsewhere)
+		if w.Code != want {
+			t.Errorf("from elsewhere: got %d, want %d", w.Code, want)
+		}
 	}
 
 	worker.Close()
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest("GET", "/stations", nil))
+	w := get("/stations")
 	if w.Code != 200 || strings.Contains(w.Body.String(), `"on_air":true`) {
 		t.Errorf("without a worker: got %d %s, want every station off air", w.Code, w.Body)
 	}
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest("GET", "/hls/live/stream.m3u8?listener=me", nil))
+	w = get(mine)
 	if w.Code != 200 {
 		t.Errorf("a fresh playlist without a worker: got %d, want it served", w.Code)
 	}
 
 	write("stations.json", `{"stations":[{"id":"live"`)
-	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest("GET", "/stations", nil))
+	w = get("/stations")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"live"`) {
 		t.Errorf("with a broken station file: got %d %s, want the last good list", w.Code, w.Body)
 	}

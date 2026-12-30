@@ -32,6 +32,11 @@ services:
     pull_policy: build
     command: gateway
     restart: unless-stopped
+    environment:
+      LINK_KEY: ${LINK_KEY:-}
+      STREAMS_PER_ADDRESS: ${STREAMS_PER_ADDRESS:-10}
+    # Don't publish 8082. listener-web uses it to say who a request is from, and
+    # the gateway believes it.
     ports:
       - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8099}:8080"
     volumes:

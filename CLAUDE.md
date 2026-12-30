@@ -10,3 +10,4 @@ Read `README.md` for the layout and `docs/GOALS.md` for scope and the licensing 
 - The platform's name isn't settled. Keep it out of code and identifiers.
 - Listening history (`internal/history`) is append-only and can't be recreated. Add fields to it, but never change what one means. Listener numbers belong on the admin site only.
 - Keep the admin site and the listener side apart: nothing on the gateway may write, and nothing listeners can reach may lead to `cmd/admin`. Admin pages are plain HTML, CSS and JavaScript in `cmd/admin/ui`, without a build step.
+- Audio is only served through signed links (`cmd/gateway/links.go`). Give new ways to reach it the same check and the same limit per address. Never publish the gateway's port 8082, which believes the listener's address it is told.

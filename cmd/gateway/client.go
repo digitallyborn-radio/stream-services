@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 
@@ -64,13 +63,4 @@ func clientOf(r *http.Request) history.Client {
 		c.Country = code
 	}
 	return c
-}
-
-// playlistAddress is where a player finds its own playlist.
-func playlistAddress(playlist, listener string, c history.Client) string {
-	query := url.Values{"listener": {listener}}
-	if c.Visitor != "" {
-		query.Set("visitor", c.Visitor)
-	}
-	return playlist + "?" + query.Encode()
 }

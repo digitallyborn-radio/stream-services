@@ -162,6 +162,27 @@ func Clear(dir string) error {
 	return nil
 }
 
+// Sweep removes files in dir that have been left alone for longer than age. The
+// encoder deletes segments as it goes, but not those of a stream that was cut off
+// or belonged to a station that no longer exists.
+func Sweep(dir string, age time.Duration) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > age {
+			err = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
+}
+
 // play writes exactly length of audio from the track to w. The schedule has
 // already promised that much time to it, so a track that decodes short is
 // padded with silence and one that runs long is cut. Otherwise every
