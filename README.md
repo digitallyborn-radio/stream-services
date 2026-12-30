@@ -4,7 +4,7 @@ The audio pipeline for the radio platform: it decides what each station is playi
 
 - **`worker`** keeps every station listed in `config/stations.json` ready, and streams the ones someone is listening to. It rereads the file every 10 seconds, so stations can be added, changed or removed without a restart.
 - **`gateway`** serves the station list and the streams to listeners, and tells the worker which stations have any.
-- **`admin`** is the site for creating, previewing and editing stations. It is separate from everything listeners can reach: see [Admin site](#admin-site).
+- **`admin`** is the site for creating, previewing and editing stations, and for seeing who listened to what. It is separate from everything listeners can reach: see [Admin site](#admin-site).
 
 ## Run it
 
@@ -19,7 +19,7 @@ Then open `http://localhost:8099/hls/<station id>/stream.m3u8` in an HLS player 
 | Endpoint | Returns |
 |---|---|
 | `GET /stations` | Each station's `id`, `name`, `on_air`, `now_playing` and `stream_url`. An idle station is on air, because it plays as soon as someone tunes in |
-| `GET /hls/{station}/stream.m3u8` | The live stream |
+| `GET /hls/{station}/stream.m3u8` | The live stream. Each player is sent on to an address of its own, see [Listening history](#listening-history) |
 | `GET /healthz` | `ok` while the gateway is up |
 
 ## Stations
@@ -119,9 +119,34 @@ The preview uses the worker's last scan of the whole library, so new files appea
 
 A station without listeners keeps its place in the schedule but runs no encoder. When someone tunes in, it starts at the point the broadcast has reached, usually within a second.
 
-- **Who counts as a listener:** anyone who fetched the station's playlist recently. Players fetch it about once per segment for as long as they play.
+- **Who keeps a station running:** anyone who fetched its playlist recently. Players fetch it about once per segment for as long as they play.
 - **When it stops:** `IDLE_AFTER_SECONDS` (60 by default) after the last fetch, so a dropped connection or a quick change of station doesn't restart it. It has to be at least four segments long.
 - **How it starts so fast:** the worker keeps each station's schedule in memory and first renders the last three segments at full speed, which is where players begin.
+
+## Listening history
+
+The worker records every track that someone hears. The admin site shows it on its Listening page, and nothing on the gateway does.
+
+**Counting.** HLS players make separate requests that nothing ties together, and behind a proxy or home router several people share an address. So the first request for a station's `stream.m3u8` gets a master playlist that leads to `stream.m3u8?listener=<random ID>`, and the player keeps using that address.
+
+- One ID is one **tune-in**, not one person. Stopping and starting again, reloading the page or changing station is a new one.
+- A gap shorter than `IDLE_AFTER_SECONDS` with the same ID is an interruption. After a longer one the listener has left, and coming back is a new tune-in. A restart of the worker also starts new ones.
+- Someone has listened until their player's last request plus one segment.
+- When someone hears a track is worked out for a player three segments behind the schedule. One that is further behind is recorded a few seconds early.
+
+IDs are random and no address or device is recorded. The gateway has no login, so anyone who can reach it could inflate the numbers.
+
+**Storage.** `history/` is a Docker volume with a file per UTC day, `2026-01-31.jsonl`. Each line is one listener hearing one track: when they tuned in, started and stopped hearing it, when the track itself began and would end, and a copy of the station's name and the track's path, title, artist, album, genre, year, ISRC and label. It is a copy because stations and tags change, and what played can't be worked out afterwards. Lines are only added, never changed or removed.
+
+A line is written when the track or the listener's visit ends. A deploy saves everything first, but a crash loses the track in progress. **Nothing can recreate this volume**, so don't run `docker compose down -v`. To copy it out:
+
+```
+docker compose cp worker:/history ./history-backup
+```
+
+The Listening page reads the files of all the days it covers for every request. That suits a small audience. A large one needs daily totals or a database.
+
+This is not the performance ledger that royalty reports need: there are no rights or rates in it, because the platform doesn't have those yet.
 
 ## Track information
 
@@ -143,7 +168,7 @@ After a track, a station waits at least an hour before playing the same artist o
 2. `internal/schedule` works out the track and position from the clock, the epoch and a shuffle that is the same in every process. The repeat limits are part of that shuffle. A restarted worker rejoins where the broadcast would have been.
 3. `internal/stream` decodes each track separately to one PCM format and feeds a single HLS encoder, while the station has listeners. Each track fills exactly its scheduled time, so the stream can't drift from the schedule. It also logs an error when a station has been silent for 30 seconds. ffmpeg can't write ID3 tags into a stream, so the worker adds them to each finished segment before listing it in the playlist that players get.
 
-The gateway reports listeners to the worker over HTTP (`cmd/worker/channel.go`). That port isn't published outside the stack.
+The gateway reports listeners to the worker over HTTP (`cmd/worker/channel.go`). The admin site asks it who is listening. That port isn't published outside the stack.
 
 ## Test
 

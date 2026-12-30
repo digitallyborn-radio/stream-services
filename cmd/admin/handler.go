@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/digitallyborn-radio/stream-services/internal/history"
 	"github.com/digitallyborn-radio/stream-services/internal/station"
 )
 
@@ -41,7 +43,7 @@ type stationList struct {
 	Error string `json:"error,omitempty"`
 }
 
-func newHandler(files *store, library *catalog, workerURL string, users map[string]bool) http.Handler {
+func newHandler(files *store, library *catalog, historyDir, workerURL string, users map[string]bool) http.Handler {
 	api := http.NewServeMux()
 
 	api.HandleFunc("GET /api/stations", func(w http.ResponseWriter, r *http.Request) {
@@ -125,6 +127,35 @@ func newHandler(files *store, library *catalog, workerURL string, users map[stri
 			return
 		}
 		reply(w, values)
+	})
+
+	// Listening is only ever shown here, never on the gateway.
+	api.HandleFunc("GET /api/listening", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		days, err := strconv.Atoi(query.Get("days"))
+		if err != nil || days < 1 || days > maxDays {
+			fail(w, invalidError{fmt.Errorf("days must be a number from 1 to %d", maxDays)})
+			return
+		}
+		zone, err := time.LoadLocation(query.Get("zone"))
+		if err != nil {
+			fail(w, invalidError{err})
+			return
+		}
+		// Before reading the files, so that nothing saved in between is missed.
+		var now audience
+		if err := ask(r.Context(), workerURL+"/audience", &now); err != nil {
+			slog.Error("asking the worker about its audience", "error", err)
+		}
+		p := lastDays(time.Now().In(zone), days)
+		performances, err := history.Read(historyDir, p.from, p.to, now.Performances)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		summary := summarize(performances, p, query.Get("station"))
+		summary.Now = now.Listening
+		reply(w, summary)
 	})
 
 	type file struct {
@@ -241,17 +272,25 @@ func fail(w http.ResponseWriter, err error) {
 }
 
 func status(ctx context.Context, workerURL string) (map[string]station.Status, error) {
+	var statuses map[string]station.Status
+	err := ask(ctx, workerURL+"/status", &statuses)
+	return statuses, err
+}
+
+func ask(ctx context.Context, url string, into any) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, workerURL+"/status", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer response.Body.Close()
-	var statuses map[string]station.Status
-	return statuses, json.NewDecoder(response.Body).Decode(&statuses)
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("worker answered %s", response.Status)
+	}
+	return json.NewDecoder(response.Body).Decode(into)
 }

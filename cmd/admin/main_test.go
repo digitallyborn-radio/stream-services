@@ -28,20 +28,25 @@ type site struct {
 	*testing.T
 	handler http.Handler
 	files   *store
+	history string
 }
 
 func newSite(t *testing.T) site {
 	dir := t.TempDir()
-	s := site{t, nil, &store{path: filepath.Join(dir, "stations.json"), history: filepath.Join(dir, "history")}}
+	s := site{t, nil, &store{path: filepath.Join(dir, "stations.json"), history: filepath.Join(dir, "history")}, t.TempDir()}
 	s.write(twoStations)
 	if err := os.WriteFile(filepath.Join(dir, "library.json"), []byte(cache), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/audience" {
+			w.Write([]byte(`{"listening":{"jazz":2},"performances":[]}`))
+			return
+		}
 		w.Write([]byte(`{"jazz":{"on_air":true,"now_playing":{"title":"So What"}}}`))
 	}))
 	t.Cleanup(worker.Close)
-	s.handler = newHandler(s.files, &catalog{dir: dir}, worker.URL, parseUsers(" Owner@example.com, "))
+	s.handler = newHandler(s.files, &catalog{dir: dir}, s.history, worker.URL, parseUsers(" Owner@example.com, "))
 	return s
 }
 
@@ -96,7 +101,7 @@ func (s site) versions() map[string]string {
 
 func TestOnlyListedUsersGetIn(t *testing.T) {
 	s := newSite(t)
-	for _, target := range []string{"/", "/app.js", "/api/stations", "/api/file"} {
+	for _, target := range []string{"/", "/app.js", "/api/stations", "/api/file", "/api/listening?days=1"} {
 		for _, login := range []string{"", "stranger@example.com"} {
 			if w := s.call("GET", target, "", loginHeader, login); w.Code != 403 {
 				t.Errorf("GET %s as %q: got %d", target, login, w.Code)
@@ -106,7 +111,7 @@ func TestOnlyListedUsersGetIn(t *testing.T) {
 			t.Errorf("GET %s as the owner: got %d", target, w.Code)
 		}
 	}
-	nobody := newHandler(s.files, &catalog{}, "", parseUsers(""))
+	nobody := newHandler(s.files, &catalog{}, "", "", parseUsers(""))
 	w := httptest.NewRecorder()
 	nobody.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
 	if w.Code != 403 {

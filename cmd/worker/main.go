@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/digitallyborn-radio/stream-services/internal/history"
 	"github.com/digitallyborn-radio/stream-services/internal/library"
 	"github.com/digitallyborn-radio/stream-services/internal/schedule"
 	"github.com/digitallyborn-radio/stream-services/internal/station"
@@ -57,16 +58,23 @@ func main() {
 		idleAfter:      time.Duration(idleSeconds) * time.Second,
 		channels:       newChannels(),
 	}
+	audience := newAudience(env("HISTORY_DIR", "/history"), w.idleAfter, time.Duration(segmentSeconds)*time.Second,
+		func(ctx context.Context, path string) (history.Codes, error) {
+			return library.Codes(ctx, filepath.Join(tracksRoot, path))
+		})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// Only the gateway talks to this. It isn't published outside the stack.
-	server := &http.Server{Addr: env("LISTEN_ADDR", ":8081"), Handler: w.channels.handler(), ReadHeaderTimeout: 10 * time.Second}
+	// Only the gateway and the admin site talk to this. It isn't published outside the stack.
+	server := &http.Server{Addr: env("LISTEN_ADDR", ":8081"), Handler: w.channels.handler(audience), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		slog.Error("control server stopped", "error", server.ListenAndServe())
 		os.Exit(1)
 	}()
+	var saving sync.WaitGroup
+	saving.Go(func() { audience.run(ctx) })
 	w.supervise(ctx, env("STATIONS_FILE", "/config/stations.json"))
+	saving.Wait()
 }
 
 type running struct {
@@ -130,16 +138,14 @@ func (w worker) reconcile(ctx context.Context, stations map[string]running, list
 func (w worker) run(ctx context.Context, s station.Station, ch *channel) {
 	log := slog.With("station", s.ID)
 	var playlist *schedule.Playlist
+	var at func(time.Time) history.Airing
 	delay := retryDelay
 	for {
 		started := time.Now()
 		var err error
 		if playlist == nil {
-			if playlist, err = w.load(ctx, log, s); err == nil {
-				ch.loaded(func() schedule.Track {
-					index, _ := playlist.At(s.Epoch, stream.Heard(time.Now(), w.segmentSeconds))
-					return playlist.Track(index)
-				})
+			if playlist, at, err = w.load(ctx, log, s); err == nil {
+				ch.loaded(at)
 			}
 		}
 		if err == nil {
@@ -172,10 +178,10 @@ func (w worker) run(ctx context.Context, s station.Station, ch *channel) {
 	}
 }
 
-func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station) (*schedule.Playlist, error) {
+func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station) (*schedule.Playlist, func(time.Time) history.Airing, error) {
 	all, err := w.catalog.Tracks(ctx, log, s.TracksDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	picked, unused := library.Select(all, s)
 	for _, rule := range unused {
@@ -183,10 +189,46 @@ func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station) (
 	}
 	playlist, err := schedule.New(s.ID, picked)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	log.Info("ready for listeners", "tracks", playlist.Len(), "loop", playlist.Total().Round(time.Second))
-	return playlist, nil
+	return playlist, airings(s, playlist, all, w.segmentSeconds), nil
+}
+
+// airings returns a function that says what a station's listeners hear at a
+// given time.
+func airings(s station.Station, playlist *schedule.Playlist, tracks []library.Track, segmentSeconds int) func(time.Time) history.Airing {
+	details := make(map[string]library.Track, playlist.Len())
+	for i := range playlist.Len() {
+		details[playlist.Track(i).Path] = library.Track{}
+	}
+	for _, t := range tracks {
+		if _, ok := details[t.Path]; ok {
+			details[t.Path] = t
+		}
+	}
+	return func(now time.Time) history.Airing {
+		position := stream.Heard(now, segmentSeconds)
+		index, into := playlist.At(s.Epoch, position)
+		if position.Before(s.Epoch) {
+			into = position.Sub(s.Epoch) // the first track hasn't quite begun
+		}
+		t := details[playlist.Track(index).Path]
+		return history.Airing{
+			Station:     s.ID,
+			StationName: s.Name,
+			Track: history.Track{
+				Path:   filepath.Join(s.TracksDir, t.Path),
+				Title:  t.Title,
+				Artist: t.Artist,
+				Album:  t.Album,
+				Genre:  t.Genre,
+				Year:   t.Year,
+			},
+			TrackStarted: now.Add(-into),
+			TrackEnds:    now.Add(t.Duration - into),
+		}
+	}
 }
 
 // stream returns nil when it stopped because nobody was listening.

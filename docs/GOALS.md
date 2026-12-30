@@ -14,6 +14,7 @@ Scope comes from Stage 1 in `BETA-ROADMAP.md` (`internal-docs` repo): several st
 - Now playing: the current track only, in the stream and in the station list
 - Station list and streams for `listener-web`
 - An admin site for building stations, apart from everything listeners can reach
+- Listening history: which tracks were heard, when and by how many, shown on the admin site
 - An invalid station file leaves the stations as they were, as long as nothing restarts
 
 ## Stage 1, not built yet

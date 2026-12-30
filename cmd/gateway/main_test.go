@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +44,7 @@ func TestGateway(t *testing.T) {
 		case "GET /status":
 			w.Write([]byte(`{"live":{"on_air":true,"now_playing":{"title":"Song","artist":"Band"}},"stopped":{"on_air":false}}`))
 		case "POST /listen/live":
-			listened = append(listened, "live")
+			listened = append(listened, r.URL.Query().Get("listener"))
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.Error(w, "not on air", http.StatusServiceUnavailable)
@@ -58,7 +60,7 @@ func TestGateway(t *testing.T) {
 	}{
 		{"/healthz", 200, "ok"},
 		{"/stations", 200, `[{"id":"live","name":"Live","on_air":true,"now_playing":{"title":"Song","artist":"Band"},"stream_url":"/hls/live/stream.m3u8"},{"id":"stopped","name":"Stopped","on_air":false,"stream_url":"/hls/stopped/stream.m3u8"}]`},
-		{"/hls/live/stream.m3u8", 200, "#EXTM3U"},
+		{"/hls/live/stream.m3u8?listener=me", 200, "#EXTM3U"},
 		{"/hls/live/segment_00001.ts", 200, "audio"},
 		{"/hls/live/segment_00009.ts", 404, ""},
 		{"/hls/live/notes.txt", 404, ""},
@@ -72,8 +74,21 @@ func TestGateway(t *testing.T) {
 			t.Errorf("GET %s: got %d %s", tc.path, w.Code, w.Body)
 		}
 	}
-	if len(listened) != 1 {
-		t.Errorf("reported %d listeners, want only the one who fetched the playlist", len(listened))
+	if !slices.Equal(listened, []string{"me"}) {
+		t.Errorf("reported %q, want only the one who fetched the playlist", listened)
+	}
+
+	// Without a listener ID, a player is sent on to an address with a new one.
+	address := regexp.MustCompile(`(?m)^stream\.m3u8\?listener=([A-Z2-7]{26})$`)
+	seen := make(map[string]bool)
+	for range 2 {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "/hls/live/stream.m3u8", nil))
+		found := address.FindStringSubmatch(w.Body.String())
+		if found == nil || seen[found[1]] || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("got %s, %v", w.Body, w.Header())
+		}
+		seen[found[1]] = true
 	}
 
 	worker.Close()
@@ -83,7 +98,7 @@ func TestGateway(t *testing.T) {
 		t.Errorf("without a worker: got %d %s, want every station off air", w.Code, w.Body)
 	}
 	w = httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest("GET", "/hls/live/stream.m3u8", nil))
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/hls/live/stream.m3u8?listener=me", nil))
 	if w.Code != 200 {
 		t.Errorf("a fresh playlist without a worker: got %d, want it served", w.Code)
 	}

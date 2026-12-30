@@ -19,6 +19,7 @@ services:
       - ./config:/config:ro
       - hls:/hls
       - cache:/cache
+      - history:/history
 
   gateway:
     build: .
@@ -52,6 +53,7 @@ services:
     volumes:
       - ./config:/config
       - cache:/cache:ro
+      - history:/history:ro
 
 networks:
   default:
@@ -60,6 +62,8 @@ networks:
 volumes:
   hls:
   cache:
+  # Who heard what. Nothing can recreate it.
+  history:
   music:
     driver_opts:
       type: ${MUSIC_TYPE:-none}

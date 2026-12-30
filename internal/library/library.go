@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitallyborn-radio/stream-services/internal/history"
 	"github.com/digitallyborn-radio/stream-services/internal/schedule"
 )
 
@@ -210,7 +211,32 @@ func find(dir string) ([]string, error) {
 	return paths, nil
 }
 
-func probe(ctx context.Context, path string) (time.Duration, tags, error) {
+type tagged struct {
+	Tags map[string]string `json:"tags"`
+}
+
+type probed struct {
+	Format struct {
+		tagged
+		Duration string `json:"duration"`
+	} `json:"format"`
+	Streams []tagged `json:"streams"`
+}
+
+// eachTag calls found with every tag that has a value. Ogg files keep their tags
+// on the stream, everything else on the file. The case of tag names varies by
+// format, so they are passed in lowercase.
+func (p probed) eachTag(found func(name, value string)) {
+	for _, source := range append([]tagged{p.Format.tagged}, p.Streams...) {
+		for name, value := range source.Tags {
+			if value = strings.TrimSpace(value); value != "" {
+				found(strings.ToLower(name), value)
+			}
+		}
+	}
+}
+
+func ffprobe(ctx context.Context, path string) (probed, error) {
 	out, err := exec.CommandContext(ctx, "ffprobe",
 		"-v", "error",
 		"-show_entries", "format=duration:format_tags:stream_tags",
@@ -218,49 +244,58 @@ func probe(ctx context.Context, path string) (time.Duration, tags, error) {
 		path,
 	).Output()
 	if err != nil {
-		return 0, tags{}, fmt.Errorf("ffprobe: %w", err)
+		return probed{}, fmt.Errorf("ffprobe: %w", err)
 	}
-	type tagged struct {
-		Tags map[string]string `json:"tags"`
-	}
-	var info struct {
-		Format struct {
-			tagged
-			Duration string `json:"duration"`
-		} `json:"format"`
-		Streams []tagged `json:"streams"`
-	}
+	var info probed
 	if err := json.Unmarshal(out, &info); err != nil {
-		return 0, tags{}, fmt.Errorf("reading ffprobe output: %w", err)
+		return probed{}, fmt.Errorf("reading ffprobe output: %w", err)
+	}
+	return info, nil
+}
+
+// Codes reads what identifies a recording to rights organizations from a file.
+func Codes(ctx context.Context, path string) (history.Codes, error) {
+	info, err := ffprobe(ctx, path)
+	var codes history.Codes
+	info.eachTag(func(name, value string) {
+		switch name {
+		case "isrc", "tsrc":
+			codes.ISRC = cmp.Or(codes.ISRC, value)
+		case "label", "organization", "publisher":
+			codes.Label = cmp.Or(codes.Label, value)
+		}
+	})
+	return codes, err
+}
+
+func probe(ctx context.Context, path string) (time.Duration, tags, error) {
+	info, err := ffprobe(ctx, path)
+	if err != nil {
+		return 0, tags{}, err
 	}
 	seconds, err := strconv.ParseFloat(info.Format.Duration, 64)
 	if err != nil {
 		return 0, tags{}, fmt.Errorf("ffprobe reported no duration: %w", err)
 	}
 
-	// Ogg files keep their tags on the stream, everything else on the file.
-	// The case of tag names varies by format.
 	var found tags
 	var released, original string
-	for _, source := range append([]tagged{info.Format.tagged}, info.Streams...) {
-		for name, value := range source.Tags {
-			value = strings.TrimSpace(value)
-			switch strings.ToLower(name) {
-			case "title":
-				found.Title = cmp.Or(found.Title, value)
-			case "artist":
-				found.Artist = cmp.Or(found.Artist, value)
-			case "album":
-				found.Album = cmp.Or(found.Album, value)
-			case "genre":
-				found.Genre = cmp.Or(found.Genre, value)
-			case "date", "year":
-				released = cmp.Or(released, value)
-			case "originaldate", "originalyear", "tdor", "tory":
-				original = cmp.Or(original, value)
-			}
+	info.eachTag(func(name, value string) {
+		switch name {
+		case "title":
+			found.Title = cmp.Or(found.Title, value)
+		case "artist":
+			found.Artist = cmp.Or(found.Artist, value)
+		case "album":
+			found.Album = cmp.Or(found.Album, value)
+		case "genre":
+			found.Genre = cmp.Or(found.Genre, value)
+		case "date", "year":
+			released = cmp.Or(released, value)
+		case "originaldate", "originalyear", "tdor", "tory":
+			original = cmp.Or(original, value)
 		}
-	}
+	})
 	// A remaster belongs to the year the music came out.
 	found.Year = cmp.Or(yearOf(original), yearOf(released))
 	return time.Duration(seconds * float64(time.Second)), found, nil

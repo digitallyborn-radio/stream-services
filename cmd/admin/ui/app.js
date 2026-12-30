@@ -1,5 +1,6 @@
 // The station manager. Pages are drawn from the address after "#", so that the
-// browser's back button works: "#/", "#/new", "#/station/<id>" and "#/file".
+// browser's back button works: "#/", "#/new", "#/station/<id>",
+// "#/listening" and "#/file".
 
 const PREVIEW_DELAY_MS = 400;
 const SUGGEST_DELAY_MS = 150;
@@ -542,6 +543,182 @@ async function filePage(signal) {
   changed();
 }
 
+// ---- Listening ----
+
+const periods = [[1, "Today"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [365, "Last 365 days"]];
+const chosen = { days: 7, station: "" }; // kept when leaving the page and coming back
+
+function duration(hours) {
+  const minutes = Math.round(hours * 60);
+  if (minutes < 1) return hours > 0 ? "Under 1 min" : "0 min";
+  if (minutes < 60) return `${minutes} min`;
+  return `${hours.toLocaleString(undefined, { maximumFractionDigits: hours < 10 ? 1 : 0 })} h`;
+}
+
+// scale returns the top of an axis: a round number, at or above the maximum,
+// with a whole number halfway if the values are whole.
+function scale(max, whole) {
+  if (whole && max <= 2) return 2;
+  const unit = 10 ** Math.floor(Math.log10(max || 1));
+  return [1, 2, 4, 6, 8, 10].map((step) => step * unit).find((top) => top >= max && (!whole || top % 2 === 0));
+}
+
+function partName(part, hourly) {
+  const start = new Date(part.start);
+  return hourly
+    ? start.toLocaleTimeString(undefined, { hour: "numeric" })
+    : start.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+// columns draws one measure over time. The table below the charts has the same
+// numbers for those who can't see or point at them.
+function columns(title, { parts, hourly }, value, format, axis) {
+  const top = axis(Math.max(...parts.map(value)));
+  const tip = el("div", { className: "tip small", hidden: true });
+  const plot = el("div", { className: "plot" },
+    ...[1, 0.5, 0].map((share) => {
+      const line = el("div", { className: "grid" }, el("span", {}, format(top * share)));
+      line.style.bottom = `${share * 100}%`;
+      return line;
+    }));
+  const bars = parts.map((part) => {
+    const bar = el("div", { className: "bar" });
+    bar.style.height = `${(value(part) / top) * 100}%`;
+    const slot = el("div", {
+      className: "slot",
+      onpointerenter: () => {
+        tip.replaceChildren(el("strong", {}, format(value(part))), ` ${partName(part, hourly)}`);
+        tip.hidden = false;
+        // Next to the bar, but never past the edge of the chart.
+        const middle = slot.offsetLeft + slot.offsetWidth / 2 - tip.offsetWidth / 2;
+        tip.style.left = `${Math.max(0, Math.min(middle, plot.clientWidth - tip.offsetWidth))}px`;
+      },
+      onpointerleave: () => { tip.hidden = true; },
+    }, bar);
+    return slot;
+  });
+  plot.append(...bars, tip);
+  const every = Math.ceil(parts.length / 6);
+  const labels = el("div", { className: "times small muted" }, ...parts.filter((_, i) => i % every === 0).map((part) => {
+    const label = el("span", {}, partName(part, hourly));
+    label.style.left = `${((parts.indexOf(part) + 0.5) / parts.length) * 100}%`;
+    return label;
+  }));
+  return el("figure", {}, el("figcaption", {}, title),
+    el("div", { className: "chart", role: "img", "aria-label": `${title}. The numbers are in the table below.` }, plot, labels));
+}
+
+function table(headings, rows) {
+  const cell = (tag, contents, i) => el(tag, headings[i].number ? { className: "number" } : {}, contents);
+  return el("div", { className: "scroll" }, el("table", {},
+    el("thead", {}, el("tr", {}, ...headings.map((h, i) => cell("th", h.name, i)))),
+    el("tbody", {}, ...rows.map((row) => el("tr", {}, ...row.map((contents, i) => cell("td", contents, i)))))));
+}
+
+const text = (name) => ({ name });
+const amount = (name) => ({ name, number: true });
+
+function nowListening(now, stations) {
+  if (!now) return "The number of current listeners isn't available right now.";
+  const counts = Object.entries(now).filter(([id]) => !chosen.station || id === chosen.station);
+  const total = counts.reduce((sum, [, n]) => sum + n, 0);
+  if (!total) return "Nobody is listening right now.";
+  const names = new Map(stations.map((s) => [s.id, s.name]));
+  return `Listening right now: ${number(total)} (${counts.map(([id, n]) => `${names.get(id) ?? id} ${number(n)}`).join(", ")}).`;
+}
+
+function twoLines(first, second) {
+  return second ? el("span", {}, first, el("br"), el("span", { className: "small muted" }, second)) : first;
+}
+
+function listeningReport(report) {
+  const { total, parts, hourly, stations, tracks, artists, plays } = report;
+  const now = el("p", {}, nowListening(report.now, stations));
+  if (!total.plays) return [now, el("p", { className: "muted" }, "Nobody listened in this period, or it was before the history began.")];
+  const tile = (name, value) => el("div", {}, el("dt", { className: "small muted" }, name), el("dd", {}, value));
+  const time = (started) => new Date(started).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return [
+    now,
+    el("dl", { className: "tiles" },
+      tile("Listening time", duration(total.hours)),
+      tile("Tune-ins", number(total.tune_ins)),
+      tile("Most at the same time", number(total.peak)),
+      tile("Tracks played", number(total.plays))),
+    el("div", { className: "charts" },
+      columns("Listening time", report, (p) => p.hours, duration, (max) => (max > 1 ? scale(max) : scale(max * 60) / 60)),
+      columns("Most listeners at the same time", report, (p) => p.peak, number, (max) => scale(max, true))),
+    el("details", { id: "numbers" }, el("summary", {}, hourly ? "Numbers by hour" : "Numbers by day"),
+      table([text(hourly ? "Hour" : "Day"), amount("Listening time"), amount("Tune-ins"), amount("Most at once"), amount("Tracks")],
+        parts.filter((p) => p.plays).map((p) => [partName(p, hourly), duration(p.hours), number(p.tune_ins), number(p.peak), number(p.plays)]))),
+    chosen.station ? null : el("section", {}, el("h2", {}, "Stations"),
+      table([text("Station"), amount("Listening time"), amount("Tune-ins"), amount("Most at once"), amount("Tracks")],
+        stations.map((s) => [s.name, duration(s.hours), number(s.tune_ins), number(s.peak), number(s.plays)]))),
+    el("div", { className: "charts" },
+      el("section", {}, el("h2", {}, "Most heard tracks"),
+        table([text("Track"), amount("Listening time")], tracks.map((t) => [twoLines(t.name, t.by), duration(t.hours)]))),
+      el("section", {}, el("h2", {}, "Most heard artists"),
+        table([text("Artist"), amount("Listening time")], artists.map((a) => [a.name, duration(a.hours)])))),
+    el("section", {}, el("h2", {}, "What played"),
+      el("p", { className: "small muted" }, "Tracks that at least one person heard, latest first.",
+        plays.length < total.plays ? ` These are the last ${number(plays.length)} of ${number(total.plays)}.` : ""),
+      table([text("Started"), text("Track"), text("Station"), amount("Listeners")],
+        plays.map((p) => [time(p.started), twoLines(p.title, [p.artist, p.album].filter(Boolean).join(" · ")), p.station_name, number(p.listeners)]))),
+  ].filter(Boolean);
+}
+
+async function listeningPage(signal) {
+  const box = el("div", { className: "report" });
+  const station = el("select", { id: "station" });
+  const days = el("select", { id: "days" }, ...periods.map(([n, name]) => el("option", { value: n }, name)));
+  days.value = chosen.days;
+  let latest = 0;
+  const draw = async () => {
+    const turn = ++latest;
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const report = await request("GET", `api/listening?${new URLSearchParams({ ...chosen, zone })}`, null, signal);
+    if (turn !== latest) return; // the choice has changed since
+    const options = [["", "All stations"], ...report.stations.map((s) => [s.id, s.name])];
+    if (!options.some(([id]) => id === chosen.station)) options.push([chosen.station, chosen.station]);
+    // Rebuilding an open menu would close it.
+    if (JSON.stringify(options) !== station.dataset.options) {
+      station.dataset.options = JSON.stringify(options);
+      station.replaceChildren(...options.map(([id, name]) => el("option", { value: id }, name)));
+    }
+    station.value = chosen.station;
+    const numbersOpen = box.querySelector("#numbers")?.open;
+    box.replaceChildren(...listeningReport(report));
+    if (numbersOpen) box.querySelector("#numbers")?.setAttribute("open", "");
+    box.removeAttribute("aria-busy");
+  };
+  const choose = () => {
+    chosen.days = Number(days.value);
+    chosen.station = station.value;
+    box.setAttribute("aria-busy", "true");
+    draw().catch((error) => {
+      if (error.name === "AbortError") return;
+      box.removeAttribute("aria-busy");
+      box.replaceChildren(warning(el("p", {}, error.message)));
+    });
+  };
+  days.addEventListener("change", choose);
+  station.addEventListener("change", choose);
+  await draw();
+  page.replaceChildren(
+    el("div", { className: "title" }, el("h1", {}, "Listening"),
+      el("div", { className: "filters" },
+        el("span", {}, el("label", { htmlFor: "days" }, "Period"), days),
+        el("span", {}, el("label", { htmlFor: "station" }, "Station"), station))),
+    box,
+    el("details", { className: "counting small" }, el("summary", {}, "How listeners are counted"),
+      el("p", {}, "Each press of play is one tune-in. Players can't be told apart beyond that, so someone who stops and starts again, or changes station, counts again. An interruption of less than a minute doesn't, if the player carries on by itself."),
+      el("p", {}, "Only a random number is kept for each tune-in: no names, addresses or devices.")));
+  const timer = setInterval(() => {
+    // Not while someone is pointing at a chart or using something in the report.
+    if (!box.matches(":hover, :focus-within")) draw().catch(() => {});
+  }, REFRESH_MS);
+  signal.addEventListener("abort", () => clearInterval(timer));
+}
+
 // ---- Navigation ----
 
 async function open() {
@@ -552,11 +729,13 @@ async function open() {
   shownAddress = location.hash;
   const [, kind, id] = location.hash.split("/");
   for (const link of document.querySelectorAll("nav a")) {
-    if ((link.getAttribute("href") === "#/file") === (kind === "file")) link.setAttribute("aria-current", "page");
+    const [, section] = link.getAttribute("href").split("/");
+    if (section === (["listening", "file"].includes(kind) ? kind : "")) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   try {
-    if (kind === "file") await filePage(controller.signal);
+    if (kind === "listening") await listeningPage(controller.signal);
+    else if (kind === "file") await filePage(controller.signal);
     else if (kind === "new") await stationPage(controller.signal);
     else if (kind === "station") await stationPage(controller.signal, decodeURIComponent(id));
     else await listPage(controller.signal);

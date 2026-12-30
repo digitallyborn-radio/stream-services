@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	_ "time/tzdata" // the image has no time zones of its own
 )
 
 // How often the station file is checked for changes made by hand, so that they
@@ -24,7 +25,7 @@ func main() {
 	go files.watch(watchInterval)
 
 	addr := env("LISTEN_ADDR", ":8080")
-	handler := newHandler(files, &catalog{dir: env("CACHE_DIR", "/cache")}, env("WORKER_URL", "http://worker:8081"), users)
+	handler := newHandler(files, &catalog{dir: env("CACHE_DIR", "/cache")}, env("HISTORY_DIR", "/history"), env("WORKER_URL", "http://worker:8081"), users)
 	slog.Info("admin site listening", "addr", addr)
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	slog.Error("admin site stopped", "error", server.ListenAndServe())

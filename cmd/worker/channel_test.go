@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/digitallyborn-radio/stream-services/internal/schedule"
+	"github.com/digitallyborn-radio/stream-services/internal/history"
 )
 
 const idleAfter = time.Minute
@@ -102,9 +102,12 @@ func TestStalledStreamIsOffAir(t *testing.T) {
 
 func TestControlServer(t *testing.T) {
 	cs := newChannels()
+	audience := newAudience(t.TempDir(), idleAfter, 6*time.Second, nil)
 	cs.add("loading", t.TempDir())
 	playing := cs.add("playing", t.TempDir())
-	playing.loaded(func() schedule.Track { return schedule.Track{Path: "secret/path.mp3", Title: "Song", Artist: "Band"} })
+	playing.loaded(func(time.Time) history.Airing {
+		return history.Airing{Station: "playing", Track: history.Track{Path: "secret/path.mp3", Title: "Song", Artist: "Band"}, TrackEnds: time.Now().Add(time.Hour)}
+	})
 	playing.setAvailable(true)
 	playing.ready()
 	for _, tc := range []struct {
@@ -114,13 +117,18 @@ func TestControlServer(t *testing.T) {
 	}{
 		{"GET", "/status", 200, `{"loading":{"on_air":false},"playing":{"on_air":true,"now_playing":{"title":"Song","artist":"Band"}}}`},
 		{"POST", "/listen/playing", 204, ""},
+		{"POST", "/listen/playing?listener=not-one-of-ours", 204, ""},
+		{"POST", "/listen/playing?listener=ABCDEFGHIJKLMNOPQRSTUVWXYZ", 204, ""},
 		{"POST", "/listen/loading", 503, "not on air"},
 		{"POST", "/listen/gone", 404, "404 page not found"},
 	} {
 		w := httptest.NewRecorder()
-		cs.handler().ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		cs.handler(audience).ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
 		if got := strings.TrimSpace(w.Body.String()); w.Code != tc.code || got != tc.body {
 			t.Errorf("%s %s: got %d %q", tc.method, tc.path, w.Code, got)
 		}
+	}
+	if got := audience.current().Listening; len(got) != 1 || got["playing"] != 1 {
+		t.Errorf("listening: got %v, want one", got)
 	}
 }

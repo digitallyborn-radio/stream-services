@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/digitallyborn-radio/stream-services/internal/schedule"
+	"github.com/digitallyborn-radio/stream-services/internal/history"
 	"github.com/digitallyborn-radio/stream-services/internal/station"
 	"github.com/digitallyborn-radio/stream-services/internal/stream"
 )
@@ -19,12 +19,12 @@ type channel struct {
 	dir string
 
 	mu        sync.Mutex
-	heard     time.Time             // last sign of a listener
-	available bool                  // could play if asked
-	heardNow  func() schedule.Track // what a listener tuning in hears, nil until loaded
-	started   time.Time             // when the current stream started, zero if none
-	playing   bool                  // the current stream has something to play
-	changed   chan struct{}         // closed and replaced on every change of the above
+	heard     time.Time                      // last sign of a listener
+	available bool                           // could play if asked
+	at        func(time.Time) history.Airing // what listeners hear at a given time, nil until loaded
+	started   time.Time                      // when the current stream started, zero if none
+	playing   bool                           // the current stream has something to play
+	changed   chan struct{}                  // closed and replaced on every change of the above
 }
 
 func (c *channel) update(change func()) {
@@ -35,11 +35,13 @@ func (c *channel) update(change func()) {
 	c.changed = make(chan struct{})
 }
 
-func (c *channel) setAvailable(v bool)                   { c.update(func() { c.available = v }) }
-func (c *channel) loaded(heardNow func() schedule.Track) { c.update(func() { c.heardNow = heardNow }) }
-func (c *channel) starting()                             { c.update(func() { c.started = time.Now() }) }
-func (c *channel) ready()                                { c.update(func() { c.playing = true }) }
-func (c *channel) stopped()                              { c.update(func() { c.started, c.playing = time.Time{}, false }) }
+func (c *channel) setAvailable(v bool) { c.update(func() { c.available = v }) }
+func (c *channel) loaded(at func(time.Time) history.Airing) {
+	c.update(func() { c.at = at })
+}
+func (c *channel) starting() { c.update(func() { c.started = time.Now() }) }
+func (c *channel) ready()    { c.update(func() { c.playing = true }) }
+func (c *channel) stopped()  { c.update(func() { c.started, c.playing = time.Time{}, false }) }
 
 // listen records a listener and waits until the station is playing. It returns
 // false if the station can't play or ctx ends first.
@@ -112,17 +114,23 @@ func (c *channel) onAir() bool {
 	return c.started.IsZero() || time.Since(c.started) < stream.StaleAfter || stream.Fresh(c.dir)
 }
 
+// schedule returns what listeners hear at a given time, or nil until the station
+// has loaded.
+func (c *channel) schedule() func(time.Time) history.Airing {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at
+}
+
 func (c *channel) status() station.Status {
 	if !c.onAir() {
 		return station.Status{}
 	}
-	c.mu.Lock()
-	heardNow := c.heardNow
-	c.mu.Unlock()
-	if heardNow == nil {
+	at := c.schedule()
+	if at == nil {
 		return station.Status{OnAir: true}
 	}
-	t := heardNow()
+	t := at(time.Now()).Track
 	return station.Status{OnAir: true, NowPlaying: &station.Track{Title: t.Title, Artist: t.Artist, Album: t.Album}}
 }
 
@@ -154,8 +162,9 @@ func (cs *channels) get(id string) (*channel, bool) {
 	return c, ok
 }
 
-// handler is how the gateway asks about stations and reports listeners.
-func (cs *channels) handler() http.Handler {
+// handler is how the gateway asks about stations and reports listeners, and how
+// the admin site asks about the audience.
+func (cs *channels) handler(a *audience) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		cs.mu.Lock()
@@ -167,6 +176,12 @@ func (cs *channels) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(statuses)
 	})
+	// For the admin site. The gateway must not pass this on to listeners.
+	mux.HandleFunc("GET /audience", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(a.current())
+	})
+	// Without a listener this only starts the station.
 	mux.HandleFunc("POST /listen/{station}", func(w http.ResponseWriter, r *http.Request) {
 		c, ok := cs.get(r.PathValue("station"))
 		if !ok {
@@ -176,6 +191,9 @@ func (cs *channels) handler() http.Handler {
 		if !c.listen(r.Context()) {
 			http.Error(w, "not on air", http.StatusServiceUnavailable)
 			return
+		}
+		if id := r.URL.Query().Get("listener"); listenerID.MatchString(id) {
+			a.heard(r.PathValue("station"), id, c)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})

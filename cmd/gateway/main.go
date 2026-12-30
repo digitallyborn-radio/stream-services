@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -82,7 +84,8 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 		switch {
 		case file == stream.PlaylistFile:
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-			w.Header().Set("Cache-Control", "no-cache")
+			// Two players must never share a listener ID.
+			w.Header().Set("Cache-Control", "no-store")
 		case segmentFile.MatchString(file):
 			w.Header().Set("Content-Type", "video/mp2t")
 		default:
@@ -103,11 +106,18 @@ func newHandler(stationsFile, hlsRoot, workerURL string) http.Handler {
 		if file == stream.PlaylistFile {
 			// A playlist that is still fresh rides out a short interruption,
 			// such as an encoder restarting.
-			err := listen(r.Context(), workerURL, id)
+			listener := r.URL.Query().Get("listener")
+			err := listen(r.Context(), workerURL, id, listener)
 			if err != nil && !stream.Fresh(filepath.Join(hlsRoot, id)) {
 				slog.Warn("station can't be played", "station", id, "error", err)
 				w.Header().Set("Retry-After", "2")
 				http.Error(w, "station is not on air", http.StatusServiceUnavailable)
+				return
+			}
+			// Players make separate requests that nothing ties together, so
+			// each one gets an address of its own for the rest of them.
+			if listener == "" {
+				fmt.Fprint(w, stream.MasterPlaylist(stream.PlaylistFile+"?listener="+rand.Text()))
 				return
 			}
 		}
@@ -163,18 +173,19 @@ func status(ctx context.Context, workerURL string) (map[string]station.Status, e
 }
 
 // listen reports a listener to the worker and returns once the station plays.
-func listen(ctx context.Context, workerURL, id string) error {
+// Without a listener it only starts the station.
+func listen(ctx context.Context, workerURL, id, listener string) error {
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
-	response, err := call(ctx, http.MethodPost, workerURL+"/listen/"+id)
+	response, err := call(ctx, http.MethodPost, workerURL+"/listen/"+id+"?listener="+url.QueryEscape(listener))
 	if err != nil {
 		return err
 	}
 	return response.Body.Close()
 }
 
-func call(ctx context.Context, method, url string) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, method, url, nil)
+func call(ctx context.Context, method, address string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, address, nil)
 	if err != nil {
 		return nil, err
 	}

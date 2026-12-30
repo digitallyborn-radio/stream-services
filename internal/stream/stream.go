@@ -21,6 +21,12 @@ import (
 // PlaylistFile is the HLS playlist players get, in the station's output directory.
 const PlaylistFile = "stream.m3u8"
 
+// MasterPlaylist sends players on to the playlist at url. The bandwidth is the
+// encoder's bitrate plus room for the container.
+func MasterPlaylist(url string) string {
+	return "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS=\"mp4a.40.2\"\n" + url + "\n"
+}
+
 const (
 	// StaleAfter is the age at which a playlist's stream has stopped. A live
 	// one is rewritten every segment.
