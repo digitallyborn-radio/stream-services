@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -43,7 +45,7 @@ type stationList struct {
 	Error string `json:"error,omitempty"`
 }
 
-func newHandler(files *store, library *catalog, historyDir, workerURL string, users map[string]bool) http.Handler {
+func newHandler(files *store, library *catalog, historyDir, workerURL string, artists http.Handler, users map[string]bool) http.Handler {
 	api := http.NewServeMux()
 
 	api.HandleFunc("GET /api/stations", func(w http.ResponseWriter, r *http.Request) {
@@ -199,19 +201,44 @@ func newHandler(files *store, library *catalog, historyDir, workerURL string, us
 	}
 	api.Handle("GET /", http.FileServerFS(pages))
 
+	site := http.NewServeMux()
+	site.Handle("/", ownHeaders(api))
+	site.Handle("/artists/", artists) // sets its own headers
+
 	// Browsers send the login along with requests that other sites make, so
 	// those have to be refused.
-	protected := requireLogin(users, http.NewCrossOriginProtection().Handler(api))
+	protected := requireLogin(users, http.NewCrossOriginProtection().Handler(site))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
 			w.Write([]byte("ok\n"))
 			return
 		}
+		protected.ServeHTTP(w, r)
+	})
+}
+
+func ownHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		protected.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
+}
+
+// passOn shows the pages of another service as part of this site. That service
+// relies on this site to check the login, which goes along in loginHeader.
+func passOn(target *url.URL) http.Handler {
+	return &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = r.In.Host
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			slog.Error("reaching catalog-services", "error", err)
+			http.Error(w, "The pages for artists and labels can't be reached. Check that catalog-services is running.", http.StatusBadGateway)
+		},
+	}
 }
 
 func requireLogin(users map[string]bool, next http.Handler) http.Handler {

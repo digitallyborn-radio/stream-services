@@ -102,6 +102,8 @@ The site lists the stations and has a builder that shows, while you edit, how ma
 
 The site trusts the login header that Tailscale sets. Never publish its port on another address, because then anyone could forge it.
 
+**Artists and labels.** That menu item is served by `catalog-services`, which joins the `backoffice` network of this stack. The admin site checks the login and passes it on, so there is one address and one list of users. Without `catalog-services` running, only those pages are missing.
+
 **Set it up:** put your login in `ADMIN_USERS` in `.env`, run `docker compose up -d`, and then either
 
 ```

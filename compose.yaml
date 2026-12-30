@@ -50,6 +50,7 @@ services:
       - "127.0.0.1:${ADMIN_PORT:-8101}:8080"
     networks:
       - admin
+      - backoffice
     volumes:
       - ./config:/config
       - cache:/cache:ro
@@ -58,6 +59,9 @@ services:
 networks:
   default:
   admin:
+  # Services whose admin pages are part of this admin site join this one. They
+  # trust the login it passes on, so nothing else may be on it.
+  backoffice:
 
 volumes:
   hls:

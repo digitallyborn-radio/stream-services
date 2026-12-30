@@ -765,7 +765,7 @@ async function open() {
   unsaved = () => false;
   shownAddress = location.hash;
   const [, kind, id] = location.hash.split("/");
-  for (const link of document.querySelectorAll("nav a")) {
+  for (const link of document.querySelectorAll('nav a[href^="#"]')) {
     const [, section] = link.getAttribute("href").split("/");
     if (section === (["listening", "file"].includes(kind) ? kind : "")) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");

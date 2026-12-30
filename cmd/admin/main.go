@@ -6,6 +6,7 @@ package main
 import (
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -24,8 +25,14 @@ func main() {
 	files := &store{path: env("STATIONS_FILE", "/config/stations.json"), history: env("HISTORY_DIR", "/config/history")}
 	go files.watch(watchInterval)
 
+	catalogURL, err := url.Parse(env("CATALOG_URL", "http://catalog-admin:8080"))
+	if err != nil {
+		slog.Error("CATALOG_URL isn't a URL", "error", err)
+		os.Exit(1)
+	}
+
 	addr := env("LISTEN_ADDR", ":8080")
-	handler := newHandler(files, &catalog{dir: env("CACHE_DIR", "/cache")}, env("HISTORY_DIR", "/history"), env("WORKER_URL", "http://worker:8081"), users)
+	handler := newHandler(files, &catalog{dir: env("CACHE_DIR", "/cache")}, env("HISTORY_DIR", "/history"), env("WORKER_URL", "http://worker:8081"), passOn(catalogURL), users)
 	slog.Info("admin site listening", "addr", addr)
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	slog.Error("admin site stopped", "error", server.ListenAndServe())

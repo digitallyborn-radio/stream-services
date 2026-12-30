@@ -46,7 +46,7 @@ func newSite(t *testing.T) site {
 		w.Write([]byte(`{"jazz":{"on_air":true,"now_playing":{"title":"So What"}}}`))
 	}))
 	t.Cleanup(worker.Close)
-	s.handler = newHandler(s.files, &catalog{dir: dir}, s.history, worker.URL, parseUsers(" Owner@example.com, "))
+	s.handler = newHandler(s.files, &catalog{dir: dir}, s.history, worker.URL, http.NotFoundHandler(), parseUsers(" Owner@example.com, "))
 	return s
 }
 
@@ -111,7 +111,7 @@ func TestOnlyListedUsersGetIn(t *testing.T) {
 			t.Errorf("GET %s as the owner: got %d", target, w.Code)
 		}
 	}
-	nobody := newHandler(s.files, &catalog{}, "", "", parseUsers(""))
+	nobody := newHandler(s.files, &catalog{}, "", "", http.NotFoundHandler(), parseUsers(""))
 	w := httptest.NewRecorder()
 	nobody.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
 	if w.Code != 403 {
@@ -243,5 +243,45 @@ func TestSuggest(t *testing.T) {
 		if strings.TrimSpace(got) != tc.want {
 			t.Errorf("%s %q: got %s", tc.field, tc.query, got)
 		}
+	}
+}
+
+func TestArtistPagesNeedTheSameLogin(t *testing.T) {
+	var got *http.Request
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		w.Header().Set("Content-Security-Policy", "its own")
+	}))
+	target, err := url.Parse(catalog.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newHandler(&store{}, nil, "", "", passOn(target), parseUsers("owner@example.com"))
+	call := func(login string, headers ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/artists/accounts/1", nil)
+		r.Header.Set(loginHeader, login)
+		for i := 0; i < len(headers); i += 2 {
+			r.Header.Set(headers[i], headers[i+1])
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	if w := call("else@example.com"); w.Code != 403 || got != nil {
+		t.Errorf("someone else: got %d", w.Code)
+	}
+	if w := call("owner@example.com", "Sec-Fetch-Site", "cross-site"); w.Code != 403 || got != nil {
+		t.Errorf("from another site: got %d", w.Code)
+	}
+	w := call("owner@example.com")
+	if w.Code != 200 || got == nil || got.URL.Path != "/artists/accounts/1" || got.Header.Get(loginHeader) != "owner@example.com" {
+		t.Errorf("owner: got %d, passed on %v", w.Code, got)
+	}
+	if policy := w.Header().Values("Content-Security-Policy"); len(policy) != 1 || policy[0] != "its own" {
+		t.Errorf("policy = %v", policy)
+	}
+	catalog.Close()
+	if w := call("owner@example.com"); w.Code != 502 || !strings.Contains(w.Body.String(), "catalog-services") {
+		t.Errorf("while it's down: got %d %s", w.Code, w.Body)
 	}
 }
