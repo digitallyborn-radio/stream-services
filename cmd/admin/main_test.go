@@ -29,11 +29,13 @@ type site struct {
 	handler http.Handler
 	files   *store
 	history string
+	ads     *adStore
 }
 
 func newSite(t *testing.T) site {
 	dir := t.TempDir()
-	s := site{t, nil, &store{path: filepath.Join(dir, "stations.json"), history: filepath.Join(dir, "history")}, t.TempDir()}
+	s := site{t, nil, &store{path: filepath.Join(dir, "stations.json"), history: filepath.Join(dir, "history")}, t.TempDir(), nil}
+	s.ads = newAdStore(t.TempDir(), filepath.Join(s.history, "ad-runs.jsonl"))
 	s.write(twoStations)
 	if err := os.WriteFile(filepath.Join(dir, "library.json"), []byte(cache), 0o644); err != nil {
 		t.Fatal(err)
@@ -46,7 +48,7 @@ func newSite(t *testing.T) site {
 		w.Write([]byte(`{"jazz":{"on_air":true,"now_playing":{"title":"So What"}}}`))
 	}))
 	t.Cleanup(worker.Close)
-	s.handler = newHandler(s.files, &catalog{dir: dir, uploads: dir}, s.history, worker.URL, http.NotFoundHandler(), parseUsers(" Owner@example.com, "))
+	s.handler = newHandler(s.files, &catalog{dir: dir, uploads: dir}, s.ads, s.history, worker.URL, http.NotFoundHandler(), parseUsers(" Owner@example.com, "))
 	return s
 }
 
@@ -101,7 +103,7 @@ func (s site) versions() map[string]string {
 
 func TestOnlyListedUsersGetIn(t *testing.T) {
 	s := newSite(t)
-	for _, target := range []string{"/", "/app.js", "/api/stations", "/api/file", "/api/listening?days=1"} {
+	for _, target := range []string{"/", "/app.js", "/api/stations", "/api/file", "/api/ads", "/api/listening?days=1"} {
 		for _, login := range []string{"", "stranger@example.com"} {
 			if w := s.call("GET", target, "", loginHeader, login); w.Code != 403 {
 				t.Errorf("GET %s as %q: got %d", target, login, w.Code)
@@ -111,7 +113,7 @@ func TestOnlyListedUsersGetIn(t *testing.T) {
 			t.Errorf("GET %s as the owner: got %d", target, w.Code)
 		}
 	}
-	nobody := newHandler(s.files, &catalog{}, "", "", http.NotFoundHandler(), parseUsers(""))
+	nobody := newHandler(s.files, &catalog{}, &adStore{}, "", "", http.NotFoundHandler(), parseUsers(""))
 	w := httptest.NewRecorder()
 	nobody.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
 	if w.Code != 403 {
@@ -128,6 +130,7 @@ func TestOtherSitesCannotMakeChanges(t *testing.T) {
 }
 
 func TestEditingStations(t *testing.T) {
+	t.Parallel() // slow on a busy disk
 	s := newSite(t)
 	jazz := s.versions()["jazz"]
 
@@ -161,6 +164,7 @@ func TestEditingStations(t *testing.T) {
 }
 
 func TestInvalidStationFile(t *testing.T) {
+	t.Parallel() // slow on a busy disk
 	s := newSite(t)
 	s.want(204, "PUT", "/api/stations/new?was=", `{"id":"new","name":"New","tracks_dir":"x"}`)
 	good := s.read()
@@ -201,6 +205,7 @@ func TestInvalidStationFile(t *testing.T) {
 }
 
 func TestHistoryIsLimited(t *testing.T) {
+	t.Parallel() // slow on a busy disk
 	s := newSite(t)
 	for i := range keptVersions + 5 {
 		if err := s.files.remember([]byte(strings.Repeat(" ", i))); err != nil {
@@ -282,7 +287,7 @@ func TestArtistPagesNeedTheSameLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := newHandler(&store{}, nil, "", "", passOn(target), parseUsers("owner@example.com"))
+	handler := newHandler(&store{}, nil, &adStore{}, "", "", passOn(target), parseUsers("owner@example.com"))
 	call := func(login string, headers ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/artists/accounts/1", nil)
 		r.Header.Set(loginHeader, login)

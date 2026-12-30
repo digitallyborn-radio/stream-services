@@ -29,6 +29,9 @@ type Track struct {
 	// is why it could be played at the time. Tracks from the library have neither.
 	Upload string `json:"upload,omitempty"`
 	Rights string `json:"rights,omitempty"`
+	// Ad is the ad's ID if this is an ad and not music. The title is then the
+	// ad's name, which only the admin site may show.
+	Ad string `json:"ad,omitempty"`
 	Codes
 }
 
@@ -97,14 +100,15 @@ func Append(dir string, performances []Performance) error {
 		days[name] = append(append(days[name], line...), '\n')
 	}
 	for name, lines := range days {
-		if err := appendTo(filepath.Join(dir, name), lines); err != nil {
+		if err := AppendLines(filepath.Join(dir, name), lines); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func appendTo(path string, lines []byte) error {
+// AppendLines adds whole lines to a file and returns once they are on disk.
+func AppendLines(path string, lines []byte) error {
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return err

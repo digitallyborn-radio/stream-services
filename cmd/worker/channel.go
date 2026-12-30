@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitallyborn-radio/stream-services/internal/ads"
 	"github.com/digitallyborn-radio/stream-services/internal/history"
 	"github.com/digitallyborn-radio/stream-services/internal/station"
 	"github.com/digitallyborn-radio/stream-services/internal/stream"
@@ -131,6 +132,9 @@ func (c *channel) status() station.Status {
 		return station.Status{OnAir: true}
 	}
 	t := at(time.Now()).Track
+	if t.Ad != "" {
+		t.Title = ads.Title // its name isn't for listeners
+	}
 	return station.Status{OnAir: true, NowPlaying: &station.Track{Title: t.Title, Artist: t.Artist, Album: t.Album}}
 }
 

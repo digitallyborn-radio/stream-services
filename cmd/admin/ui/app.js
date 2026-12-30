@@ -1,6 +1,6 @@
 // The station manager. Pages are drawn from the address after "#", so that the
 // browser's back button works: "#/", "#/new", "#/station/<id>",
-// "#/listening" and "#/file".
+// "#/ads", "#/new-ad", "#/ad/<id>", "#/listening" and "#/file".
 
 const PREVIEW_DELAY_MS = 400;
 const SUGGEST_DELAY_MS = 150;
@@ -37,7 +37,7 @@ class RequestError extends Error {
 async function request(method, url, body, signal) {
   let response;
   try {
-    response = await fetch(url, { method, signal, body: body && JSON.stringify(body) });
+    response = await fetch(url, { method, signal, body: body instanceof Blob ? body : body && JSON.stringify(body) });
   } catch (error) {
     if (error.name === "AbortError") throw error;
     throw new RequestError(0, "The admin site can't be reached. Check your connection.");
@@ -793,6 +793,244 @@ async function listeningPage(signal) {
   signal.addEventListener("abort", () => clearInterval(timer));
 }
 
+// ---- Ads ----
+
+const stateNames = {
+  active: "Running", resting: "Not at this time", upcoming: "Not started yet", paused: "Paused",
+  ended: "Its last day is over", finished: "All runs done",
+};
+const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const seconds = (ms) => `${number(Math.round(ms / 100) / 10)} s`;
+const date = (text) => new Date(`${text}T12:00`).toLocaleDateString(undefined, { dateStyle: "medium" });
+const moment = (at) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function describeSchedule(ad) {
+  const parts = [];
+  if (ad.from_date && ad.to_date) parts.push(`${date(ad.from_date)} to ${date(ad.to_date)}`);
+  else if (ad.from_date) parts.push(`From ${date(ad.from_date)}`);
+  else if (ad.to_date) parts.push(`Until ${date(ad.to_date)}`);
+  if (ad.days?.length) parts.push(ad.days.map((d) => dayNames[d]).join(", "));
+  if (ad.from_time) parts.push(`${ad.from_time} to ${ad.to_time}`);
+  return parts.join(" · ") || "Any time";
+}
+
+const runsOf = ({ ad, runs }) => (ad.max_runs ? `${number(runs)} of ${plural(ad.max_runs, "run")}` : plural(runs, "run"));
+
+async function adsPage(signal) {
+  const box = el("div");
+  const draw = async () => {
+    const [list, { stations }] = await Promise.all([request("GET", "api/ads", null, signal), request("GET", "api/stations", null, signal)]);
+    const names = new Map(stations.map((s) => [s.station.id, s.station.name]));
+    if (box.contains(document.activeElement)) return;
+    box.replaceChildren(list.length ? el("ul", { className: "stations" }, ...list.map((listed) => {
+      const { ad, state } = listed;
+      const where = ad.all_stations ? "All stations" : ad.stations.map((id) => names.get(id) ?? `${id} (deleted)`).join(", ");
+      return el("li", {}, el("a", { href: `#/ad/${ad.id}` },
+        el("strong", {}, ad.name),
+        el("span", { className: "plays small muted" }, `${where} · ${describeSchedule(ad)}`, el("br"),
+          `Up to ${ad.times} per ${ad.per} on each station · ${seconds(ad.duration_ms)}`),
+        el("span", { className: "small ad-state" }, stateNames[state], el("br"), el("span", { className: "muted" }, runsOf(listed)))));
+    })) : el("p", {}, "There are no ads yet."));
+  };
+  await draw();
+  page.replaceChildren(
+    el("div", { className: "title" }, el("h1", {}, "Ads"), el("a", { className: "button primary", href: "#/new-ad" }, "New ad")),
+    box,
+    el("details", { className: "counting small" }, el("summary", {}, "How ads are played and counted"),
+      el("p", {}, "Ads play between tracks, never over one. The music waits and then goes on with the next track. Listeners see “Advertisement”, not the ad's name."),
+      el("p", {}, "A run is an ad going out once on one station while at least one person is listening there. A station without listeners plays no ads, so it uses up no runs."),
+      el("p", {}, "At most two ads play in a row, with at least 10 minutes of music before the next. If more are due, the one that has waited longest goes first, so with many ads on a station each runs less often than its rate.")));
+  const timer = setInterval(() => draw().catch(() => {}), REFRESH_MS);
+  signal.addEventListener("abort", () => clearInterval(timer));
+}
+
+async function adPage(signal, id) {
+  const [list, { stations }] = await Promise.all([request("GET", "api/ads", null, signal), request("GET", "api/stations", null, signal)]);
+  const listed = list.find((l) => l.ad.id === id);
+  if (id && !listed) {
+    page.replaceChildren(warning(el("p", {}, "There is no such ad. ", el("a", { href: "#/ads" }, "See all ads"))));
+    return;
+  }
+  const ad = structuredClone(listed?.ad ?? {
+    name: "", audio: "", duration_ms: 0, stations: [], times: 2, per: "hour", zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
+  const original = JSON.stringify(ad);
+  let done = false;
+  let uploading = false;
+  unsaved = () => !done && JSON.stringify(ad) !== original;
+
+  const problem = el("div");
+  const save = el("button", { type: "submit", className: "primary" }, id ? "Save changes" : "Create ad");
+  const changed = () => {
+    save.disabled = uploading || !ad.name.trim() || !ad.audio || !(ad.all_stations || ad.stations?.length) || !ad.times || (id && !unsaved());
+  };
+  // set changes a field, and leaves it out if it is empty.
+  const set = (field, value) => {
+    if (value) ad[field] = value;
+    else delete ad[field];
+    changed();
+  };
+  const field = (label, input, hint) => {
+    input.id ||= `field-${nextID++}`;
+    return el("div", { className: "field" }, el("label", { htmlFor: input.id }, label), input, hint ? el("p", { className: "small muted" }, hint) : null);
+  };
+  const group = (label, ...children) => el("fieldset", {}, el("legend", {}, label), ...children);
+  const check = (label, props) => el("label", { className: "check" }, el("input", { type: "checkbox", ...props }), label);
+
+  const name = el("input", { value: ad.name, required: true, autocomplete: "off", oninput: () => { ad.name = name.value; changed(); } });
+
+  // The file is uploaded right away, so that problems show and it can be heard
+  // before the ad is saved.
+  const sound = el("div", { "aria-live": "polite" });
+  const showSound = () => sound.replaceChildren(...(ad.audio ? [
+    el("audio", { controls: true, preload: "none", src: `api/ads/audio/${ad.audio}` }),
+    el("p", { className: "small muted" }, seconds(ad.duration_ms))] : []));
+  const file = el("input", {
+    type: "file", accept: "audio/*,.flac,.m4a,.ogg",
+    onchange: async () => {
+      const [chosenFile] = file.files;
+      if (!chosenFile) return;
+      uploading = true;
+      changed();
+      sound.replaceChildren(el("p", { className: "small muted" }, "Uploading and checking the file…"));
+      try {
+        Object.assign(ad, await request("POST", "api/ads/audio", chosenFile, signal));
+        if (!name.value) {
+          name.value = ad.name = chosenFile.name.replace(/\.[^.]*$/, "");
+        }
+        showSound();
+      } catch (error) {
+        if (error.name === "AbortError") return;
+        file.value = "";
+        showSound();
+        sound.prepend(warning(el("p", {}, `This file wasn't added: ${error.message}.`.replace(/\.\.$/, "."))));
+      }
+      uploading = false;
+      changed();
+    },
+  });
+  showSound();
+
+  const known = stations.map((s) => [s.station.id, s.station.name + (s.station.disabled ? " (turned off)" : "")]);
+  for (const gone of ad.stations ?? []) if (!known.some(([key]) => key === gone)) known.push([gone, `${gone} (deleted)`]);
+  const some = el("div", { className: "checks", hidden: Boolean(ad.all_stations) }, ...known.map(([key, label]) => check(label, {
+    checked: ad.stations?.includes(key) ?? false,
+    onchange: (event) => {
+      ad.stations = known.map(([k]) => k).filter((k) => (k === key ? event.target.checked : ad.stations?.includes(k)));
+      changed();
+    },
+  })));
+  let picked = ad.stations ?? [];
+  const all = check("All stations, also ones added later", {
+    checked: Boolean(ad.all_stations),
+    onchange: (event) => {
+      if (event.target.checked) {
+        picked = ad.stations ?? [];
+        delete ad.stations;
+        ad.all_stations = true;
+      } else {
+        delete ad.all_stations;
+        ad.stations = picked;
+      }
+      some.hidden = event.target.checked;
+      changed();
+    },
+  });
+
+  const picker = (type, key, label) => el("input", { type, value: ad[key] ?? "", "aria-label": label, oninput: (event) => set(key, event.target.value) });
+  const days = el("div", { className: "checks days" }, ...dayNames.map((label, day) => check(label, {
+    checked: ad.days?.includes(day) ?? true,
+    onchange: () => {
+      const on = [...days.querySelectorAll("input")].flatMap((box, i) => (box.checked ? [i] : []));
+      // No days at all would be the same as every day in the file.
+      if (!on.length) [...days.querySelectorAll("input")].forEach((box) => { box.checked = true; });
+      set("days", on.length && on.length < 7 ? on : null);
+    },
+  })));
+
+  const times = el("input", { type: "number", min: 1, value: ad.times, required: true, "aria-label": "Number of runs", oninput: () => { ad.times = Math.trunc(Number(times.value)); changed(); } });
+  const per = el("select", { "aria-label": "Per hour or day", onchange: () => { ad.per = per.value; limit(); changed(); } },
+    el("option", { value: "hour" }, "per hour"), el("option", { value: "day" }, "per day"));
+  per.value = ad.per;
+  const limit = () => { times.max = per.value === "hour" ? 6 : 144; };
+  limit();
+  const total = el("input", { type: "number", min: 1, value: ad.max_runs ?? "", placeholder: "No limit", oninput: () => set("max_runs", Math.trunc(Number(total.value))) });
+
+  const fail = (error) => {
+    problem.replaceChildren(warning(
+      el("p", {}, `This wasn't saved: ${error.message}.`.replace(/\.\.$/, ".")),
+      error.status === 409 ? el("p", {}, el("button", { type: "button", onclick: () => { done = true; open(); } }, "Discard my changes and load the current version")) : null));
+    problem.scrollIntoView({ block: "nearest" });
+  };
+  const finish = (text) => {
+    done = true;
+    location.hash = "#/ads";
+    say(text);
+  };
+  const form = el("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      problem.replaceChildren();
+      try {
+        if (id) await request("PUT", `api/ads/${id}?was=${listed.version}`, ad);
+        else await request("POST", "api/ads", ad);
+        finish(`Saved. ${ad.name} plays when it is due and a track ends.`);
+      } catch (error) {
+        fail(error);
+        save.disabled = false;
+      }
+    },
+    onkeydown: (event) => { if (event.key === "Enter" && event.target.tagName === "INPUT") event.preventDefault(); },
+  },
+    field("Name", name, "Only shown on this site. Listeners see “Advertisement”."),
+    field("Audio", file, "From 1 second to 2 minutes long."),
+    sound,
+    group("Stations", all, some),
+    group("When it runs",
+      el("div", { className: "pair" }, field("First day", picker("date", "from_date")), field("Last day", picker("date", "to_date"))),
+      days,
+      el("div", { className: "pair" }, field("From", picker("time", "from_time")), field("To", picker("time", "to_time"))),
+      el("p", { className: "small muted" }, `Leave dates empty to start now or run without an end, and times empty for the whole day. An end time before the start is on the next day. Times are in the ${ad.zone.replace(/_/g, " ")} time zone.`)),
+    group("How often",
+      el("div", { className: "pair" },
+        el("div", { className: "field" }, el("label", { htmlFor: times.id = "ad-times" }, "Run rate, on each station"), el("div", { className: "rate" }, times, per)),
+        field("Total runs, on all stations together", total)),
+      el("p", { className: "small muted" }, "The rate is an upper limit, spread evenly over the hour or the day. The ad stops for good after its total number of runs.")),
+    check("Paused", { checked: Boolean(ad.paused), onchange: (event) => set("paused", event.target.checked) }),
+    problem,
+    el("div", { className: "actions" }, save, el("a", { className: "button", href: "#/ads" }, "Cancel"),
+      id ? el("button", {
+        type: "button", className: "delete",
+        onclick: async () => {
+          if (!confirm(`Delete ${listed.ad.name}? This can't be undone. To stop it for now, pause it instead.`)) return;
+          try {
+            await request("DELETE", `api/ads/${id}?was=${listed.version}`);
+            finish(`${listed.ad.name} was deleted.`);
+          } catch (error) {
+            fail(error);
+          }
+        },
+      }, "Delete ad") : null));
+
+  const names = new Map(known);
+  const byStation = Object.entries(listed?.by_station ?? {}).sort(([, a], [, b]) => b - a);
+  page.replaceChildren(
+    el("div", { className: "title" }, el("h1", {}, id ? listed.ad.name : "New ad")),
+    el("div", { className: "builder" }, form, el("aside", { className: "preview", "aria-label": "Runs" }, el("h2", {}, "Runs"),
+      ...(listed ? [
+        el("p", { className: "count" }, runsOf(listed)),
+        el("p", { className: "muted" }, stateNames[listed.state]),
+        ...(byStation.length ? [
+          el("h3", {}, "By station"),
+          el("ul", { className: "top" }, ...byStation.map(([key, runs]) => el("li", {}, el("span", {}, names.get(key) ?? key), el("span", {}, number(runs))))),
+          el("h3", {}, "Latest"),
+          el("ul", {}, ...listed.latest.map((run) => el("li", {}, moment(run.at), el("br"), el("span", { className: "muted" }, names.get(run.station) ?? run.station)))),
+        ] : [])] : [el("p", { className: "muted" }, "They appear here once the ad has played.")]))));
+  changed();
+  if (!id) name.focus();
+}
+
 // ---- Navigation ----
 
 async function open() {
@@ -804,12 +1042,15 @@ async function open() {
   const [, kind, id] = location.hash.split("/");
   for (const link of document.querySelectorAll('nav a[href^="#"]')) {
     const [, section] = link.getAttribute("href").split("/");
-    if (section === (["listening", "file"].includes(kind) ? kind : "")) link.setAttribute("aria-current", "page");
+    if (section === ({ ads: "ads", "new-ad": "ads", ad: "ads", listening: "listening", file: "file" }[kind] ?? "")) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   try {
     if (kind === "listening") await listeningPage(controller.signal);
     else if (kind === "file") await filePage(controller.signal);
+    else if (kind === "ads") await adsPage(controller.signal);
+    else if (kind === "new-ad") await adPage(controller.signal);
+    else if (kind === "ad") await adPage(controller.signal, id);
     else if (kind === "new") await stationPage(controller.signal);
     else if (kind === "station") await stationPage(controller.signal, decodeURIComponent(id));
     else await listPage(controller.signal);

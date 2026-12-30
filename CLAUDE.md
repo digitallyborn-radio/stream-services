@@ -4,7 +4,7 @@ Read `README.md` for the layout and `docs/GOALS.md` for scope and the licensing 
 
 - Go isn't installed on the server. Test with `docker build --target test .`, which also checks formatting and runs `go vet`.
 - Standard library only so far. Audio work goes through the `ffmpeg` and `ffprobe` commands.
-- Playback position must stay a pure function of the clock, the epoch and the playlist (`internal/schedule`). Don't store or resume a position.
+- Playback position must stay a pure function of the clock, the epoch, the playlist and the recorded ad runs (`internal/schedule`). Record a run before its ad plays, and never change or remove one. Don't store or resume a position.
 - A running container doesn't prove the stream works. Check that a segment has sound: `ffmpeg -i segment.ts -af volumedetect -f null -`.
 - Uploads may only play if `catalog-services` lists them in `tracks.json` as playable (`internal/library/uploads.go`). Keep them apart from the music library.
 - The platform's name isn't settled. Keep it out of code and identifiers.

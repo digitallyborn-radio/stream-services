@@ -69,7 +69,7 @@ type amount struct {
 	Browsers int `json:"browsers"`
 	// Peak is the most who listened at the same time.
 	Peak int `json:"peak"`
-	// Plays counts a track once, however many heard it.
+	// Plays counts a track once, however many heard it. Ads aren't tracks.
 	Plays int `json:"plays"`
 }
 
@@ -119,6 +119,12 @@ func summarize(performances []history.Performance, p period, station string) sum
 	// In order, so that names come from the latest entry.
 	slices.SortFunc(performances, func(a, b history.Performance) int { return a.Started.Compare(b.Started) })
 	performances = during(performances, p.from, p.to)
+	music := func(p history.Performance, n named) named {
+		if p.Track.Ad != "" {
+			return named{} // which leaves it out
+		}
+		return n
+	}
 	s := summary{
 		Hourly:   len(p.parts) > 1 && p.parts[1].Sub(p.parts[0]) == time.Hour,
 		Stations: group(performances, func(p history.Performance) named { return named{ID: p.Station, Name: p.StationName} }),
@@ -135,7 +141,7 @@ func summarize(performances []history.Performance, p period, station string) sum
 		s.Parts = append(s.Parts, part{start, measure(during(performances, start, end))})
 	}
 	s.Tracks = first(topTracks, group(performances, func(p history.Performance) named {
-		return named{ID: tag.Simplify(p.Track.Title) + "\x00" + tag.Simplify(tag.MainArtist(p.Track.Artist)), Name: p.Track.Title, By: p.Track.Artist}
+		return music(p, named{ID: tag.Simplify(p.Track.Title) + "\x00" + tag.Simplify(tag.MainArtist(p.Track.Artist)), Name: p.Track.Title, By: p.Track.Artist})
 	}))
 	s.Artists = first(topTracks, group(performances, func(p history.Performance) named {
 		name := tag.MainArtist(p.Track.Artist)
@@ -186,7 +192,9 @@ func measure(performances []history.Performance) amount {
 	for _, p := range performances {
 		length += p.Ended.Sub(p.Started)
 		tuneIns[tuneInOf(p)] = true
-		airings[airingOf(p)] = true
+		if p.Track.Ad == "" {
+			airings[airingOf(p)] = true
+		}
 		if p.Client.Visitor != "" {
 			browsers[p.Client.Visitor] = true
 		}
@@ -232,6 +240,9 @@ func plays(performances []history.Performance) []play {
 	found := make(map[airing]play)
 	heardBy := make(map[airing]map[tuneIn]bool)
 	for _, p := range performances {
+		if p.Track.Ad != "" {
+			continue
+		}
 		id := airingOf(p)
 		if heardBy[id] == nil {
 			heardBy[id] = make(map[tuneIn]bool)

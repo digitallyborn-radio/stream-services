@@ -28,7 +28,7 @@ func newChannel(t *testing.T, name string) *channel {
 	}
 	s := station.Station{ID: "one", Name: name, TracksDir: "Miles", Epoch: time.Now().Add(-18 * time.Second)}
 	ch := newChannels().add("one", t.TempDir())
-	ch.loaded(airings(s, playlist, tracks, 6))
+	ch.loaded(airings(s, schedule.NewTimeline(playlist, s.Epoch, nil), tracks, 6))
 	return ch
 }
 

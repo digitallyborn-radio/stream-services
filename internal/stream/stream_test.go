@@ -127,8 +127,8 @@ func TestRunIsPlayableQuickly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ready := false
-	Run(ctx, slog.New(slog.DiscardHandler), playlist, Config{
-		Epoch: time.Now().Add(-time.Hour), TracksDir: dir, OutputDir: out, SegmentSeconds: 6,
+	Run(ctx, slog.New(slog.DiscardHandler), schedule.NewTimeline(playlist, time.Now().Add(-time.Hour), nil), Config{
+		TracksDir: dir, OutputDir: out, SegmentSeconds: 6,
 		Ready: func() { ready = true; cancel() },
 	})
 	if !ready {

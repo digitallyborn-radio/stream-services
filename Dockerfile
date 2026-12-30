@@ -15,12 +15,13 @@ RUN test -z "$(gofmt -l .)" && go vet ./... && go test ./...
 # An image of its own, so that changing the admin site doesn't restart the
 # stations.
 # Whichever container starts first decides who owns a new volume.
+# It has ffmpeg to check and convert the audio of ads.
 FROM alpine:3.23 AS admin
-RUN mkdir /cache /history /approved && chown 1000:1000 /cache /history /approved
+RUN apk add --no-cache ffmpeg && mkdir /cache /history /approved /ads && chown 1000:1000 /cache /history /approved /ads
 COPY --from=build /out/admin /usr/local/bin/
 USER 1000:1000
 
 FROM alpine:3.23 AS stations
-RUN apk add --no-cache ffmpeg && mkdir /hls /cache /history /approved && chown 1000:1000 /hls /cache /history /approved
+RUN apk add --no-cache ffmpeg && mkdir /hls /cache /history /approved /ads && chown 1000:1000 /hls /cache /history /approved /ads
 COPY --from=build /out/worker /out/gateway /out/catalog /usr/local/bin/
 USER 1000:1000

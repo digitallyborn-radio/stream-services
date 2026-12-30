@@ -28,8 +28,7 @@ var errSegment = errors.New("unexpected MPEG-TS layout")
 
 // tagger adds ID3 tags to the segments of one encoder run.
 type tagger struct {
-	playlist *schedule.Playlist
-	epoch    time.Time
+	timeline *schedule.Timeline
 	position time.Time // where in the schedule the run's first segment starts
 
 	begun      bool
@@ -47,8 +46,8 @@ func (t *tagger) tag(segment []byte) ([]byte, error) {
 	}
 	out := make([]byte, 0, len(segment)+20*packetSize)
 	pmtPID, audioPID, id3PID := -1, -1, -1
-	var index int
-	var nextAt time.Duration // when the next track starts, after segment start
+	var item schedule.Item
+	var nextAt time.Duration // when the next track or ad starts, after segment start
 	started := false
 
 	for ; len(segment) > 0; segment = segment[packetSize:] {
@@ -81,16 +80,17 @@ func (t *tagger) tag(segment []byte) ([]byte, error) {
 					t.elapsed += ptsDuration(pts - t.pts)
 				}
 				t.begun, t.pts = true, pts
-				var into time.Duration
-				index, into = t.playlist.At(t.epoch, t.position.Add(t.elapsed))
-				nextAt = t.playlist.Track(index).Duration - into
-				out = t.appendTag(out, id3PID, pts, t.playlist.Track(index))
+				position := t.position.Add(t.elapsed)
+				item = t.timeline.At(position)
+				nextAt = item.End.Sub(position)
+				out = t.appendTag(out, id3PID, pts, item.Track)
 			}
 			for ptsDuration(pts-t.pts) >= nextAt {
-				index++
 				at := t.pts + uint64(nextAt.Seconds()*ptsRate)
-				out = t.appendTag(out, id3PID, at, t.playlist.Track(index))
-				nextAt += t.playlist.Track(index).Duration
+				from := item.End
+				item = t.timeline.At(from)
+				out = t.appendTag(out, id3PID, at, item.Track)
+				nextAt += item.End.Sub(from)
 			}
 		}
 		out = append(out, packet...)

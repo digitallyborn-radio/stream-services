@@ -16,11 +16,11 @@ Scope comes from Stage 1 in `BETA-ROADMAP.md` (`internal-docs` repo): several st
 - An admin site for building stations, apart from everything listeners can reach
 - Listening history: which tracks were heard, when and by how many, shown on the admin site
 - Artist stations that play the approved uploads from `catalog-services`, and nothing else
+- Ads between tracks, scheduled on the admin site by period, station, run rate and total runs
 - An invalid station file leaves the stations as they were, as long as nothing restarts
 
 ## Stage 1, not built yet
 
-- **Ad breaks.** House ads placed at slots the schedule defines. An ad is another piece of audio decoded into the same encoder, so it fits where `stream.Run` moves to the next track. The slots have to be part of the schedule's timing, or position stops being a function of the clock.
 - **Strict playback rules.** The repeat limits are for better listening and give way on small stations. Statutory licensing would need the performance complement as a hard rule, including for tracks whose tags don't name an artist.
 - **Alerting on dead air**, beyond a log line.
 

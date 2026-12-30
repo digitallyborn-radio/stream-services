@@ -87,7 +87,7 @@ func TestTagsFollowTheSchedule(t *testing.T) {
 	length := func(i int) time.Duration { return playlist.Track(i).Duration }
 
 	// Joins one second before the loop's second pass.
-	tg := tagger{playlist: playlist, epoch: epoch, position: epoch.Add(playlist.Total() - time.Second)}
+	tg := tagger{timeline: schedule.NewTimeline(playlist, epoch, nil), position: epoch.Add(playlist.Total() - time.Second)}
 	var got []cue
 	// The second segment lies across the point where timestamps wrap.
 	for _, offset := range []string{"95430.3", "95440.3"} {
@@ -121,7 +121,7 @@ func TestTaggedSegmentStillDecodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tg := tagger{playlist: playlist, epoch: time.Now()}
+	tg := tagger{timeline: schedule.NewTimeline(playlist, time.Now(), nil)}
 	tagged, err := tg.tag(segment)
 	if err != nil {
 		t.Fatal(err)
@@ -168,8 +168,8 @@ func TestRestartKeepsTagging(t *testing.T) {
 	var logs bytes.Buffer
 	for range 2 {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		Run(ctx, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})), playlist,
-			Config{Epoch: time.Now().Add(-time.Hour), TracksDir: dir, OutputDir: out, SegmentSeconds: 1})
+		Run(ctx, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})), schedule.NewTimeline(playlist, time.Now().Add(-time.Hour), nil),
+			Config{TracksDir: dir, OutputDir: out, SegmentSeconds: 1})
 		cancel()
 	}
 	if logs.Len() > 0 {

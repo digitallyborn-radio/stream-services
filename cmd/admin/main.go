@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
-	_ "time/tzdata" // the image has no time zones of its own
+
+	"github.com/digitallyborn-radio/stream-services/internal/ads"
 )
 
 // How often the station file is checked for changes made by hand, so that they
@@ -32,7 +34,9 @@ func main() {
 	}
 
 	addr := env("LISTEN_ADDR", ":8080")
-	handler := newHandler(files, &catalog{dir: env("CACHE_DIR", "/cache"), uploads: env("UPLOADS_ROOT", "/approved")}, env("HISTORY_DIR", "/history"), env("WORKER_URL", "http://worker:8081"), passOn(catalogURL), users)
+	historyDir := env("HISTORY_DIR", "/history")
+	spots := newAdStore(env("ADS_ROOT", "/ads"), filepath.Join(historyDir, ads.RunsFile))
+	handler := newHandler(files, &catalog{dir: env("CACHE_DIR", "/cache"), uploads: env("UPLOADS_ROOT", "/approved")}, spots, historyDir, env("WORKER_URL", "http://worker:8081"), passOn(catalogURL), users)
 	slog.Info("admin site listening", "addr", addr)
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	slog.Error("admin site stopped", "error", server.ListenAndServe())

@@ -135,6 +135,24 @@ A station without listeners keeps its place in the schedule but runs no encoder.
 - **When it stops:** `IDLE_AFTER_SECONDS` (60 by default) after the last fetch, so a dropped connection or a quick change of station doesn't restart it. It has to be at least four segments long.
 - **How it starts so fast:** the worker keeps each station's schedule in memory and first renders the last three segments at full speed, which is where players begin.
 
+## Ads
+
+Ads are uploaded and scheduled on the admin site's Ads page. They play between tracks, and the music waits for them. Listeners see "Advertisement" instead of the ad's name.
+
+| Setting | Meaning |
+|---|---|
+| Stations | Some stations, or all, including ones added later |
+| When it runs | First and last day, days of the week, and a part of the day, in the time zone of whoever created the ad |
+| Run rate | Up to so many runs per hour (at most 6) or per day, on each station, spread evenly |
+| Total runs | The ad stops after that many, on all stations together |
+
+- **What counts as a run:** the ad going out once on one station while at least one person is listening there. Stations without listeners play no ads.
+- **Limits:** at most two ads in a row, and at least 10 minutes of music between breaks. If more are due, the one that has waited longest for its rate goes first. The limits are constants in `internal/ads/pick.go`.
+- **Changes** to an ad take effect the next time a track ends. They don't restart any station.
+- **Audio** is converted to FLAC on upload, so that its length is exact. It isn't made louder or quieter.
+
+The `ads` volume has the audio and the list, `ads.json`. The worker records every run in `ad-runs.jsonl` in the `history` volume, before the ad plays. Without that record, totals would start again at zero and stations would jump to another position. In the listening history, an entry with an `ad` is an ad. It counts as listening time but not as a track.
+
 ## Listening history
 
 The worker records every track that someone hears. The admin site shows it on its Listening page, and nothing on the gateway does.
@@ -183,7 +201,7 @@ After a track, a station waits at least an hour before playing the same artist o
 ## How it works
 
 1. `internal/library` finds the audio files in the station's folder, reads their durations and tags, and picks the ones its rules allow.
-2. `internal/schedule` works out the track and position from the clock, the epoch and a shuffle that is the same in every process. The repeat limits are part of that shuffle. A restarted worker rejoins where the broadcast would have been.
+2. `internal/schedule` works out the track and position from the clock, the epoch, a shuffle that is the same in every process, and the ads that ran, each of which moved the music back by its length. The repeat limits are part of that shuffle. A restarted worker rejoins where the broadcast would have been.
 3. `internal/stream` decodes each track separately to one PCM format and feeds a single HLS encoder, while the station has listeners. Each track fills exactly its scheduled time, so the stream can't drift from the schedule. It also logs an error when a station has been silent for 30 seconds. ffmpeg can't write ID3 tags into a stream, so the worker adds them to each finished segment before listing it in the playlist that players get.
 
 The gateway reports listeners to the worker over HTTP (`cmd/worker/channel.go`). The admin site asks it who is listening. That port isn't published outside the stack.

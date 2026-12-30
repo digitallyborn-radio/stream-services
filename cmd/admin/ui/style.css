@@ -145,6 +145,21 @@ input:disabled { opacity: 0.65; }
 .check { display: flex; align-items: center; gap: 0.6rem; margin: 0 0 1.5rem; }
 .check input { width: 1.2rem; height: 1.2rem; accent-color: var(--accent); }
 
+fieldset { min-width: 0; margin: 0 0 1.5rem; padding: 0.9rem 1rem; border: 1px solid var(--line); border-radius: 0.75rem; }
+legend { padding: 0 0.4rem; font-weight: 600; }
+fieldset .check { margin: 0; padding: 0.3rem 0; }
+fieldset .field { margin-bottom: 0.75rem; }
+fieldset > :last-child { margin-bottom: 0; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 0 1rem; align-items: end; }
+.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 0 1rem; }
+.checks.days { display: flex; flex-wrap: wrap; margin-bottom: 0.75rem; }
+.rate { display: flex; gap: 0.6rem; }
+.rate input { width: 5.5rem !important; }
+audio { display: block; width: 100%; }
+form > [aria-live] { margin-bottom: 1.5rem; }
+.ad-state { text-align: right; }
+.stations + *, div:has(> .stations) + .counting { margin-top: 1.5rem; }
+
 .rules { margin: 0 0 2rem; }
 .rule {
   margin: 0.75rem 0;

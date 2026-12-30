@@ -43,19 +43,22 @@ func Heard(now time.Time, segmentSeconds int) time.Time {
 
 // Config describes one station's stream.
 type Config struct {
-	Epoch          time.Time
 	TracksDir      string
+	AdsDir         string
 	OutputDir      string
 	SegmentSeconds int
 	// Ready is called once there is enough of the stream for a player to
 	// start. It isn't called if the stream stops before that.
 	Ready func()
+	// Between is called at the end of every track and ad with the time it ends
+	// at, slightly ahead of the clock. It may insert an ad there.
+	Between func(time.Time)
 }
 
-// Run streams the playlist from the station's current position until ctx is
+// Run streams the timeline from the station's current position until ctx is
 // canceled or the encoder fails. Calling it again picks up at whatever the
 // position is by then, never where the last run stopped.
-func Run(ctx context.Context, log *slog.Logger, playlist *schedule.Playlist, cfg Config) error {
+func Run(ctx context.Context, log *slog.Logger, timeline *schedule.Timeline, cfg Config) error {
 	if err := os.MkdirAll(cfg.OutputDir, 0o755); err != nil {
 		return err
 	}
@@ -68,10 +71,10 @@ func Run(ctx context.Context, log *slog.Logger, playlist *schedule.Playlist, cfg
 		if err := Clear(cfg.OutputDir); err != nil {
 			return err
 		}
-		from = coldStart(cfg.Epoch, started, cfg.SegmentSeconds)
+		from = coldStart(timeline.Epoch(), started, cfg.SegmentSeconds)
 	}
 
-	publisher, err := newPublisher(log, cfg, tagger{playlist: playlist, epoch: cfg.Epoch, position: from.position})
+	publisher, err := newPublisher(log, cfg, tagger{timeline: timeline, position: from.position})
 	if err != nil {
 		return err
 	}
@@ -91,15 +94,23 @@ func Run(ctx context.Context, log *slog.Logger, playlist *schedule.Playlist, cfg
 	publishing.Go(func() { publisher.run(ctx, started) })
 	defer publishing.Wait()
 
-	index, into := playlist.At(cfg.Epoch, from.position)
+	position := from.position
 	out := &monitor{w: stdin, log: log}
 	for {
-		track := playlist.Track(index)
-		log.Info("playing", "track", track.Path, "from", into.Round(time.Millisecond))
-		if err = play(ctx, log, out, filepath.Join(cfg.TracksDir, track.Path), into, track.Duration-into); err != nil {
+		item := timeline.At(position)
+		into := max(position.Sub(item.Start), 0)
+		dir, kind := cfg.TracksDir, "track"
+		if item.Ad != "" {
+			dir, kind = cfg.AdsDir, "ad"
+		}
+		log.Info("playing", kind, item.Track.Path, "from", into.Round(time.Millisecond))
+		if err = play(ctx, log, out, filepath.Join(dir, item.Track.Path), into, item.End.Sub(position)); err != nil {
 			break
 		}
-		index, into = index+1, 0
+		position = item.End
+		if cfg.Between != nil {
+			cfg.Between(position)
+		}
 	}
 
 	// Writing only fails once the encoder is gone, so its exit status is the

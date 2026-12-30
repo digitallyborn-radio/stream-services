@@ -47,8 +47,9 @@ type stationList struct {
 	Error string `json:"error,omitempty"`
 }
 
-func newHandler(files *store, library *catalog, historyDir, workerURL string, artists http.Handler, users map[string]bool) http.Handler {
+func newHandler(files *store, library *catalog, spots *adStore, historyDir, workerURL string, artists http.Handler, users map[string]bool) http.Handler {
 	api := http.NewServeMux()
+	spots.routes(api)
 
 	api.HandleFunc("GET /api/stations", func(w http.ResponseWriter, r *http.Request) {
 		list := stationList{Stations: []listed{}}
@@ -305,7 +306,7 @@ func fail(w http.ResponseWriter, err error) {
 		code = http.StatusUnprocessableEntity
 	case errors.Is(err, errChanged), errors.Is(err, errTaken), errors.Is(err, errInvalid):
 		code = http.StatusConflict
-	case errors.Is(err, errNotFound):
+	case errors.Is(err, errNotFound), errors.Is(err, errNoAd):
 		code = http.StatusNotFound
 	case errors.Is(err, errNotScanned):
 		code = http.StatusServiceUnavailable

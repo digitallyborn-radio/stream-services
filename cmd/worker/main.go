@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/digitallyborn-radio/stream-services/internal/ads"
 	"github.com/digitallyborn-radio/stream-services/internal/history"
 	"github.com/digitallyborn-radio/stream-services/internal/library"
 	"github.com/digitallyborn-radio/stream-services/internal/schedule"
@@ -37,6 +38,7 @@ type worker struct {
 	segmentSeconds int
 	idleAfter      time.Duration
 	channels       *channels
+	ads            *adBreaks
 }
 
 func main() {
@@ -61,10 +63,12 @@ func main() {
 		idleAfter:      time.Duration(idleSeconds) * time.Second,
 		channels:       newChannels(),
 	}
-	audience := newAudience(env("HISTORY_DIR", "/history"), w.idleAfter, time.Duration(segmentSeconds)*time.Second,
+	historyDir := env("HISTORY_DIR", "/history")
+	audience := newAudience(historyDir, w.idleAfter, time.Duration(segmentSeconds)*time.Second,
 		func(ctx context.Context, path string) (history.Codes, error) {
 			return library.Codes(ctx, filepath.Join(tracksRoot, path))
 		})
+	w.ads = newAdBreaks(env("ADS_ROOT", "/ads"), filepath.Join(historyDir, ads.RunsFile), audience.listening)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -154,14 +158,14 @@ func (w worker) reconcile(ctx context.Context, stations map[string]running, list
 // once, then streams whenever there are listeners.
 func (w worker) run(ctx context.Context, s station.Station, uploads []library.Upload, ch *channel) {
 	log := slog.With("station", s.ID)
-	var playlist *schedule.Playlist
+	var timeline *schedule.Timeline
 	var at func(time.Time) history.Airing
 	delay := retryDelay
 	for {
 		started := time.Now()
 		var err error
-		if playlist == nil {
-			if playlist, at, err = w.load(ctx, log, s, uploads); err == nil {
+		if timeline == nil {
+			if timeline, at, err = w.load(ctx, log, s, uploads); err == nil {
 				ch.loaded(at)
 			}
 		}
@@ -171,7 +175,7 @@ func (w worker) run(ctx context.Context, s station.Station, uploads []library.Up
 				return
 			}
 			started = time.Now()
-			err = w.stream(ctx, log, s, playlist, ch)
+			err = w.stream(ctx, log, s, timeline, ch)
 		}
 		if ctx.Err() != nil {
 			return
@@ -195,7 +199,7 @@ func (w worker) run(ctx context.Context, s station.Station, uploads []library.Up
 	}
 }
 
-func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station, uploads []library.Upload) (*schedule.Playlist, func(time.Time) history.Airing, error) {
+func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station, uploads []library.Upload) (*schedule.Timeline, func(time.Time) history.Airing, error) {
 	var all []library.Track
 	if s.ArtistID != "" {
 		for _, u := range uploads {
@@ -216,7 +220,8 @@ func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station, u
 		return nil, nil, err
 	}
 	log.Info("ready for listeners", "tracks", playlist.Len(), "loop", playlist.Total().Round(time.Second))
-	return playlist, airings(s, playlist, all, w.segmentSeconds), nil
+	timeline := schedule.NewTimeline(playlist, s.Epoch, w.ads.inserts(s.ID))
+	return timeline, airings(s, timeline, all, w.segmentSeconds), nil
 }
 
 // folder is where a station's files are.
@@ -229,23 +234,26 @@ func (w worker) folder(s station.Station) string {
 
 // airings returns a function that says what a station's listeners hear at a
 // given time.
-func airings(s station.Station, playlist *schedule.Playlist, tracks []library.Track, segmentSeconds int) func(time.Time) history.Airing {
-	details := make(map[string]library.Track, playlist.Len())
-	for i := range playlist.Len() {
-		details[playlist.Track(i).Path] = library.Track{}
-	}
+func airings(s station.Station, timeline *schedule.Timeline, tracks []library.Track, segmentSeconds int) func(time.Time) history.Airing {
+	details := make(map[string]library.Track, len(tracks))
 	for _, t := range tracks {
-		if _, ok := details[t.Path]; ok {
-			details[t.Path] = t
-		}
+		details[t.Path] = t
 	}
 	return func(now time.Time) history.Airing {
 		position := stream.Heard(now, segmentSeconds)
-		index, into := playlist.At(s.Epoch, position)
-		if position.Before(s.Epoch) {
-			into = position.Sub(s.Epoch) // the first track hasn't quite begun
+		item := timeline.At(position)
+		behind := now.Sub(position)
+		airing := history.Airing{
+			Station:      s.ID,
+			StationName:  s.Name,
+			TrackStarted: item.Start.Add(behind),
+			TrackEnds:    item.End.Add(behind),
 		}
-		t := details[playlist.Track(index).Path]
+		if item.Ad != "" {
+			airing.Track = history.Track{Ad: item.Ad, Title: item.AdName}
+			return airing
+		}
+		t := details[item.Track.Path]
 		track := history.Track{
 			Title:  t.Title,
 			Artist: t.Artist,
@@ -258,18 +266,13 @@ func airings(s station.Station, playlist *schedule.Playlist, tracks []library.Tr
 		} else {
 			track.Path = filepath.Join(s.TracksDir, t.Path)
 		}
-		return history.Airing{
-			Station:      s.ID,
-			StationName:  s.Name,
-			Track:        track,
-			TrackStarted: now.Add(-into),
-			TrackEnds:    now.Add(t.Duration - into),
-		}
+		airing.Track = track
+		return airing
 	}
 }
 
 // stream returns nil when it stopped because nobody was listening.
-func (w worker) stream(ctx context.Context, log *slog.Logger, s station.Station, playlist *schedule.Playlist, ch *channel) error {
+func (w worker) stream(ctx context.Context, log *slog.Logger, s station.Station, timeline *schedule.Timeline, ch *channel) error {
 	streamCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	started := time.Now()
@@ -284,15 +287,16 @@ func (w worker) stream(ctx context.Context, log *slog.Logger, s station.Station,
 	})
 
 	dir := filepath.Join(w.hlsRoot, s.ID)
-	err := stream.Run(streamCtx, log, playlist, stream.Config{
-		Epoch:          s.Epoch,
+	err := stream.Run(streamCtx, log, timeline, stream.Config{
 		TracksDir:      w.folder(s),
+		AdsDir:         w.ads.dir,
 		OutputDir:      dir,
 		SegmentSeconds: w.segmentSeconds,
 		Ready: func() {
 			ch.ready()
 			log.Info("on air", "after", time.Since(started).Round(time.Millisecond))
 		},
+		Between: func(at time.Time) { w.ads.offer(log, s.ID, timeline, at) },
 	})
 	stop()
 	watcher.Wait()
