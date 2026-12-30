@@ -20,10 +20,14 @@ services:
       - hls:/hls
       - cache:/cache
       - history:/history
+      # The only uploads stations can reach are the approved ones.
+      - approved:/approved:ro
 
   gateway:
     build: .
-    image: stream-services:local
+    # The same as the worker's, but Compose labels an image with its service. With
+    # one name for both, each build could restart the stations for nothing.
+    image: stream-services-gateway:local
     pull_policy: build
     command: gateway
     restart: unless-stopped
@@ -55,6 +59,7 @@ services:
       - ./config:/config
       - cache:/cache:ro
       - history:/history:ro
+      - approved:/approved:ro
 
 networks:
   default:
@@ -68,6 +73,11 @@ volumes:
   cache:
   # Who heard what. Nothing can recreate it.
   history:
+  # Approved uploads and the list of those that may be played. It belongs to
+  # catalog-services.
+  approved:
+    name: ${APPROVED_VOLUME:-catalog-services_audio}
+    external: true
   music:
     driver_opts:
       type: ${MUSIC_TYPE:-none}

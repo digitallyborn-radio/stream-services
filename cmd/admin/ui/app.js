@@ -80,7 +80,8 @@ function describeRule(rule) {
   return parts.join(" · ");
 }
 
-function describe(station) {
+function describe(station, artist) {
+  if (station.artist_id) return artist ? `Uploads by ${artist}` : "Uploads by an artist without approved tracks";
   const folder = station.tracks_dir && station.tracks_dir !== "." ? `Folder ${station.tracks_dir}` : "";
   const rules = (station.include ?? []).map(describeRule).join(", or ");
   const without = (station.exclude ?? []).map(describeRule).join(", ");
@@ -91,11 +92,11 @@ async function listPage(signal) {
   const box = el("div");
   const draw = async () => {
     const { stations, error } = await request("GET", "api/stations", null, signal);
-    const rows = stations.map(({ station, on_air: onAir, now_playing: track }) => {
+    const rows = stations.map(({ station, artist, on_air: onAir, now_playing: track }) => {
       const state = station.disabled ? "Turned off" : onAir ? "On air" : "Not on air";
       return el("li", {}, el("a", { href: `#/station/${station.id}` },
         el("strong", {}, station.name),
-        el("span", { className: "plays small muted" }, describe(station),
+        el("span", { className: "plays small muted" }, describe(station, artist),
           ...(track ? [el("br"), `Now playing: ${[track.title, track.artist].filter(Boolean).join(" by ")}`] : [])),
         el("span", { className: "small" }, state)));
     });
@@ -279,6 +280,7 @@ function ruleList(station, key, { heading, hint, none, button }, folder, changed
   }, button);
   draw();
   return {
+    redraw: draw,
     node: el("section", { className: "rules" }, el("h2", {}, heading), el("p", { className: "small muted" }, hint), cards, add),
     // numbers are the matches of each rule, or null while they are unknown.
     showCounts(numbers) {
@@ -310,6 +312,7 @@ async function stationPage(signal, id) {
     saved = found.station;
     was = found.version;
   }
+  const artists = await request("GET", "api/artists", null, signal);
   const station = structuredClone(saved);
   const original = JSON.stringify(station);
   let done = false;
@@ -320,7 +323,7 @@ async function stationPage(signal, id) {
   const folder = () => station.tracks_dir || ".";
 
   // Without rules the station plays its folder, so the file has to name one.
-  const toSend = () => ({ ...station, tracks_dir: station.tracks_dir || (station.include?.length ? "" : ".") });
+  const toSend = () => (station.artist_id ? station : { ...station, tracks_dir: station.tracks_dir || (station.include?.length ? "" : ".") });
 
   const previewBox = previewPanel(signal, toSend, (found) => {
     include.showCounts(found?.include);
@@ -350,6 +353,35 @@ async function stationPage(signal, id) {
     },
   });
 
+  // Uploads and the library don't mix, so choosing one puts the other aside.
+  let library = {};
+  const chooseSource = (artistID) => {
+    if (artistID && !station.artist_id) {
+      const { tracks_dir, include: plays, exclude: skips } = station;
+      library = { tracks_dir, include: plays, exclude: skips };
+      for (const key of Object.keys(library)) delete station[key];
+    } else if (!artistID && station.artist_id) {
+      for (const [key, value] of Object.entries(library)) if (value !== undefined) station[key] = value;
+      delete station.artist_id;
+      if (!station.include && !station.tracks_dir) station.include = [{}];
+      include.redraw();
+      exclude.redraw();
+    }
+    if (artistID) {
+      station.artist_id = artistID;
+      if (!nameInput.value) {
+        nameInput.value = artists.find((a) => a.id === artistID).name;
+        nameInput.dispatchEvent(new Event("input"));
+      }
+    }
+    fromLibrary.hidden = Boolean(artistID);
+    changed();
+  };
+  const sources = artists.map((a) => [a.id, `Uploads by ${a.name}${a.label ? ` (${a.label})` : ""}, ${plural(a.tracks, "track")}`]);
+  if (saved.artist_id && !artists.some((a) => a.id === saved.artist_id)) sources.push([saved.artist_id, "Uploads by an artist without approved tracks"]);
+  const sourceInput = el("select", { id: "station-source", onchange: () => chooseSource(sourceInput.value) },
+    ...[["", "The music library"], ...sources].map(([value, text]) => el("option", { value, selected: value === (saved.artist_id ?? "") }, text)));
+
   const setFolder = (name) => {
     folderInput.value = name;
     if (name.trim() && name.trim() !== ".") station.tracks_dir = name.trim().replace(/\/+$/, "");
@@ -375,6 +407,13 @@ async function stationPage(signal, id) {
     none: "Nothing is left out.",
     button: "Add a rule",
   }, folder, changed);
+
+  const fromLibrary = el("div", { hidden: Boolean(station.artist_id) },
+    el("div", { className: "field" }, el("label", { htmlFor: "station-folder" }, "Folder"),
+      el("div", { className: "chips" }, folderInput, folderList),
+      el("p", { className: "small muted" }, "Leave this empty to pick from the whole library.")),
+    include.node,
+    exclude.node);
 
   const fail = (error) => {
     const conflict = error.status === 409;
@@ -411,11 +450,9 @@ async function stationPage(signal, id) {
     el("div", { className: "field" }, el("label", { htmlFor: "station-name" }, "Name"), nameInput),
     el("div", { className: "field" }, el("label", { htmlFor: "station-id" }, "ID"), idInput,
       el("p", { className: "small muted" }, id ? "Part of the station's address, so it can't change." : "Part of the station's address. It can't change later.")),
-    el("div", { className: "field" }, el("label", { htmlFor: "station-folder" }, "Folder"),
-      el("div", { className: "chips" }, folderInput, folderList),
-      el("p", { className: "small muted" }, "Leave this empty to pick from the whole library.")),
-    include.node,
-    exclude.node,
+    sources.length ? el("div", { className: "field" }, el("label", { htmlFor: "station-source" }, "Music from"), sourceInput,
+      el("p", { className: "small muted" }, "A station with an artist's uploads plays all of their approved tracks, and nothing else.")) : null,
+    fromLibrary,
     el("label", { className: "check" }, el("input", {
       type: "checkbox", checked: !station.disabled,
       onchange: (event) => {
@@ -470,7 +507,7 @@ function previewPanel(signal, station, report) {
   };
   const show = (found) => {
     if (!found.tracks) {
-      result.replaceChildren(el("p", { className: "count" }, "No tracks"), el("p", {}, "With these rules the station has nothing to play and stays off air."));
+      result.replaceChildren(el("p", { className: "count" }, "No tracks"), el("p", {}, "The station has nothing to play like this, and stays off air."));
       return;
     }
     const hours = found.hours < 10 ? found.hours.toFixed(1) : number(Math.round(found.hours));

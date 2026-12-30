@@ -17,13 +17,18 @@ import (
 // Track is a copy of what was known about a track when it played. Files get
 // retagged, moved and deleted, and that must not change the past.
 type Track struct {
-	// Path is relative to the music library, not to the station's folder.
+	// Path is relative to the music library, not to the station's folder. It is
+	// empty for an upload.
 	Path   string `json:"path"`
 	Title  string `json:"title"`
 	Artist string `json:"artist,omitempty"`
 	Album  string `json:"album,omitempty"`
 	Genre  string `json:"genre,omitempty"`
 	Year   int    `json:"year,omitempty"`
+	// Upload is the ID that catalog-services gave an uploaded track, and Rights
+	// is why it could be played at the time. Tracks from the library have neither.
+	Upload string `json:"upload,omitempty"`
+	Rights string `json:"rights,omitempty"`
 	Codes
 }
 

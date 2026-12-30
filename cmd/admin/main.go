@@ -32,7 +32,7 @@ func main() {
 	}
 
 	addr := env("LISTEN_ADDR", ":8080")
-	handler := newHandler(files, &catalog{dir: env("CACHE_DIR", "/cache")}, env("HISTORY_DIR", "/history"), env("WORKER_URL", "http://worker:8081"), passOn(catalogURL), users)
+	handler := newHandler(files, &catalog{dir: env("CACHE_DIR", "/cache"), uploads: env("UPLOADS_ROOT", "/approved")}, env("HISTORY_DIR", "/history"), env("WORKER_URL", "http://worker:8081"), passOn(catalogURL), users)
 	slog.Info("admin site listening", "addr", addr)
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	slog.Error("admin site stopped", "error", server.ListenAndServe())

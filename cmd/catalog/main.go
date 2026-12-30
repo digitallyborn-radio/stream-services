@@ -67,7 +67,17 @@ func check(out io.Writer, cacheDir, file string) error {
 	fmt.Fprintln(table, "STATION\tTRACKS\tHOURS\tARTISTS")
 	var problems []string
 	for _, s := range stations {
-		all, err := remembered(cacheDir, s.TracksDir)
+		var all []library.Track
+		var err error
+		if s.ArtistID != "" {
+			var uploads []library.Upload
+			uploads, err = library.Uploads(env("UPLOADS_ROOT", "/approved"))
+			for _, u := range library.UploadsBy(s.ArtistID, uploads) {
+				all = append(all, u.Track())
+			}
+		} else {
+			all, err = remembered(cacheDir, s.TracksDir)
+		}
 		if err != nil {
 			fmt.Fprintf(table, "%s\t?\t?\t?\n", s.ID)
 			problems = append(problems, fmt.Sprintf("%s: %v", s.ID, err))

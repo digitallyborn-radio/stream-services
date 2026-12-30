@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -30,6 +31,7 @@ const (
 
 type worker struct {
 	tracksRoot     string
+	uploadsRoot    string // has the approved uploads, see library.Uploads
 	hlsRoot        string
 	catalog        *library.Catalog
 	segmentSeconds int
@@ -52,6 +54,7 @@ func main() {
 	tracksRoot := env("TRACKS_ROOT", "/tracks")
 	w := worker{
 		tracksRoot:     tracksRoot,
+		uploadsRoot:    env("UPLOADS_ROOT", "/approved"),
 		hlsRoot:        env("HLS_ROOT", "/hls"),
 		catalog:        library.NewCatalog(tracksRoot, env("CACHE_DIR", "/cache")),
 		segmentSeconds: segmentSeconds,
@@ -79,63 +82,77 @@ func main() {
 
 type running struct {
 	station station.Station
-	stop    func() // returns once the station is off air
+	uploads []library.Upload // what an artist station plays
+	stop    func()           // returns once the station is off air
 }
 
-// supervise keeps the running stations matching the station file. A file it
-// can't read leaves the current stations playing.
+// supervise keeps the running stations matching the station file and the list of
+// uploads that may be played. If it can't read one of them, it goes by what that
+// last said. The other still counts, so that a mistake in the station file
+// doesn't keep a muted track on the air.
 func (w worker) supervise(ctx context.Context, stationsFile string) {
 	stations := make(map[string]running)
-	var lastErr string
+	var list []station.Station
+	var uploads []library.Upload
+	var stationsErr, uploadsErr string
 	for {
-		if list, err := station.Load(stationsFile); err != nil {
-			if err.Error() != lastErr {
-				slog.Error("loading stations, keeping the current ones", "error", err)
-			}
-			lastErr = err.Error()
-		} else {
-			lastErr = ""
-			w.reconcile(ctx, stations, list)
+		if now, err := station.Load(stationsFile); err == nil {
+			list, stationsErr = now, ""
+		} else if err.Error() != stationsErr {
+			slog.Error("loading stations, keeping the current ones", "error", err)
+			stationsErr = err.Error()
 		}
+		if now, err := library.Uploads(w.uploadsRoot); err == nil {
+			uploads, uploadsErr = now, ""
+		} else if err.Error() != uploadsErr {
+			slog.Error("loading the list of uploads, keeping the last one", "error", err)
+			uploadsErr = err.Error()
+		}
+		w.reconcile(ctx, stations, list, uploads)
 
 		select {
 		case <-ctx.Done():
-			w.reconcile(ctx, stations, nil)
+			w.reconcile(ctx, stations, nil, nil)
 			return
 		case <-time.After(reloadInterval):
 		}
 	}
 }
 
-func (w worker) reconcile(ctx context.Context, stations map[string]running, list []station.Station) {
-	want := make(map[string]station.Station)
+func (w worker) reconcile(ctx context.Context, stations map[string]running, list []station.Station, uploads []library.Upload) {
+	want := make(map[string]running)
 	for _, s := range list {
-		want[s.ID] = s
+		r := running{station: s}
+		if s.ArtistID != "" {
+			r.uploads = library.UploadsBy(s.ArtistID, uploads)
+		}
+		want[s.ID] = r
 	}
 	for id, r := range stations {
-		if s, ok := want[id]; !ok || !reflect.DeepEqual(s, r.station) {
+		if next, ok := want[id]; !ok || !reflect.DeepEqual(next.station, r.station) || !slices.Equal(next.uploads, r.uploads) {
 			w.channels.remove(id)
 			r.stop()
 			delete(stations, id)
 			slog.Info("station removed", "station", id)
 		}
 	}
-	for id, s := range want {
+	for id, next := range want {
 		if _, ok := stations[id]; ok {
 			continue
 		}
 		stationCtx, cancel := context.WithCancel(ctx)
 		var done sync.WaitGroup
 		ch := w.channels.add(id, filepath.Join(w.hlsRoot, id))
-		done.Go(func() { w.run(stationCtx, s, ch) })
-		stations[id] = running{s, func() { cancel(); done.Wait() }}
+		done.Go(func() { w.run(stationCtx, next.station, next.uploads, ch) })
+		next.stop = func() { cancel(); done.Wait() }
+		stations[id] = next
 		slog.Info("station added", "station", id)
 	}
 }
 
 // run keeps one station available until ctx is canceled: it reads the library
 // once, then streams whenever there are listeners.
-func (w worker) run(ctx context.Context, s station.Station, ch *channel) {
+func (w worker) run(ctx context.Context, s station.Station, uploads []library.Upload, ch *channel) {
 	log := slog.With("station", s.ID)
 	var playlist *schedule.Playlist
 	var at func(time.Time) history.Airing
@@ -144,7 +161,7 @@ func (w worker) run(ctx context.Context, s station.Station, ch *channel) {
 		started := time.Now()
 		var err error
 		if playlist == nil {
-			if playlist, at, err = w.load(ctx, log, s); err == nil {
+			if playlist, at, err = w.load(ctx, log, s, uploads); err == nil {
 				ch.loaded(at)
 			}
 		}
@@ -178,10 +195,17 @@ func (w worker) run(ctx context.Context, s station.Station, ch *channel) {
 	}
 }
 
-func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station) (*schedule.Playlist, func(time.Time) history.Airing, error) {
-	all, err := w.catalog.Tracks(ctx, log, s.TracksDir)
-	if err != nil {
-		return nil, nil, err
+func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station, uploads []library.Upload) (*schedule.Playlist, func(time.Time) history.Airing, error) {
+	var all []library.Track
+	if s.ArtistID != "" {
+		for _, u := range uploads {
+			all = append(all, u.Track())
+		}
+	} else {
+		var err error
+		if all, err = w.catalog.Tracks(ctx, log, s.TracksDir); err != nil {
+			return nil, nil, err
+		}
 	}
 	picked, unused := library.Select(all, s)
 	for _, rule := range unused {
@@ -193,6 +217,14 @@ func (w worker) load(ctx context.Context, log *slog.Logger, s station.Station) (
 	}
 	log.Info("ready for listeners", "tracks", playlist.Len(), "loop", playlist.Total().Round(time.Second))
 	return playlist, airings(s, playlist, all, w.segmentSeconds), nil
+}
+
+// folder is where a station's files are.
+func (w worker) folder(s station.Station) string {
+	if s.ArtistID != "" {
+		return w.uploadsRoot
+	}
+	return filepath.Join(w.tracksRoot, s.TracksDir)
 }
 
 // airings returns a function that says what a station's listeners hear at a
@@ -214,17 +246,22 @@ func airings(s station.Station, playlist *schedule.Playlist, tracks []library.Tr
 			into = position.Sub(s.Epoch) // the first track hasn't quite begun
 		}
 		t := details[playlist.Track(index).Path]
+		track := history.Track{
+			Title:  t.Title,
+			Artist: t.Artist,
+			Album:  t.Album,
+			Genre:  t.Genre,
+			Year:   t.Year,
+		}
+		if u := t.Upload; u != nil {
+			track.Upload, track.Rights, track.Label = u.ID, u.Rights, u.Label
+		} else {
+			track.Path = filepath.Join(s.TracksDir, t.Path)
+		}
 		return history.Airing{
-			Station:     s.ID,
-			StationName: s.Name,
-			Track: history.Track{
-				Path:   filepath.Join(s.TracksDir, t.Path),
-				Title:  t.Title,
-				Artist: t.Artist,
-				Album:  t.Album,
-				Genre:  t.Genre,
-				Year:   t.Year,
-			},
+			Station:      s.ID,
+			StationName:  s.Name,
+			Track:        track,
 			TrackStarted: now.Add(-into),
 			TrackEnds:    now.Add(t.Duration - into),
 		}
@@ -249,7 +286,7 @@ func (w worker) stream(ctx context.Context, log *slog.Logger, s station.Station,
 	dir := filepath.Join(w.hlsRoot, s.ID)
 	err := stream.Run(streamCtx, log, playlist, stream.Config{
 		Epoch:          s.Epoch,
-		TracksDir:      filepath.Join(w.tracksRoot, s.TracksDir),
+		TracksDir:      w.folder(s),
 		OutputDir:      dir,
 		SegmentSeconds: w.segmentSeconds,
 		Ready: func() {

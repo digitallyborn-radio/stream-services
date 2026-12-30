@@ -46,7 +46,7 @@ func newSite(t *testing.T) site {
 		w.Write([]byte(`{"jazz":{"on_air":true,"now_playing":{"title":"So What"}}}`))
 	}))
 	t.Cleanup(worker.Close)
-	s.handler = newHandler(s.files, &catalog{dir: dir}, s.history, worker.URL, http.NotFoundHandler(), parseUsers(" Owner@example.com, "))
+	s.handler = newHandler(s.files, &catalog{dir: dir, uploads: dir}, s.history, worker.URL, http.NotFoundHandler(), parseUsers(" Owner@example.com, "))
 	return s
 }
 
@@ -244,6 +244,32 @@ func TestSuggest(t *testing.T) {
 			t.Errorf("%s %q: got %s", tc.field, tc.query, got)
 		}
 	}
+}
+
+func TestArtistStations(t *testing.T) {
+	s := newSite(t)
+	if got := s.want(200, "GET", "/api/artists", ""); strings.TrimSpace(got) != "[]" {
+		t.Errorf("without uploads: %s", got)
+	}
+	const duo = "00000000-0000-4000-8000-000000000001"
+	uploads := `{"tracks":[
+		{"id":"00000000-0000-4000-8000-000000000002","artist_id":"` + duo + `","artist":"Duo","label":"Good Records","title":"One","duration_ms":1800000,"rights":"label_on_behalf_cleared"},
+		{"id":"00000000-0000-4000-8000-000000000003","artist_id":"` + duo + `","artist":"Duo","label":"Good Records","title":"Two","duration_ms":1800000,"rights":"label_on_behalf_cleared"}]}`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(s.files.path), "tracks.json"), []byte(uploads), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.want(200, "GET", "/api/artists", ""); strings.TrimSpace(got) != `[{"id":"`+duo+`","name":"Duo","label":"Good Records","tracks":2}]` {
+		t.Errorf("artists = %s", got)
+	}
+	body := `{"id":"duo","name":"Duo","artist_id":"` + duo + `"}`
+	if got := s.want(200, "POST", "/api/preview", body); !strings.Contains(got, `"tracks":2,"hours":1,"artists":1`) {
+		t.Errorf("preview = %s", got)
+	}
+	s.want(204, "PUT", "/api/stations/duo", body)
+	if got := s.want(200, "GET", "/api/stations", ""); !strings.Contains(got, `"artist":"Duo"`) {
+		t.Errorf("stations = %s", got)
+	}
+	s.want(422, "PUT", "/api/stations/both", `{"id":"both","name":"Both","artist_id":"`+duo+`","tracks_dir":"Miles"}`)
 }
 
 func TestArtistPagesNeedTheSameLogin(t *testing.T) {

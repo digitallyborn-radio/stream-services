@@ -16,11 +16,11 @@ RUN test -z "$(gofmt -l .)" && go vet ./... && go test ./...
 # stations.
 # Whichever container starts first decides who owns a new volume.
 FROM alpine:3.23 AS admin
-RUN mkdir /cache /history && chown 1000:1000 /cache /history
+RUN mkdir /cache /history /approved && chown 1000:1000 /cache /history /approved
 COPY --from=build /out/admin /usr/local/bin/
 USER 1000:1000
 
 FROM alpine:3.23 AS stations
-RUN apk add --no-cache ffmpeg && mkdir /hls /cache /history && chown 1000:1000 /hls /cache /history
+RUN apk add --no-cache ffmpeg && mkdir /hls /cache /history /approved && chown 1000:1000 /hls /cache /history /approved
 COPY --from=build /out/worker /out/gateway /out/catalog /usr/local/bin/
 USER 1000:1000

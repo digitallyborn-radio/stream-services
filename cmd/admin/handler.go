@@ -36,6 +36,8 @@ var ui embed.FS
 type listed struct {
 	Station station.Station `json:"station"`
 	Version string          `json:"version"`
+	// Artist is the name for the station's ArtistID, if they have any tracks.
+	Artist string `json:"artist,omitempty"`
 	station.Status
 }
 
@@ -62,8 +64,16 @@ func newHandler(files *store, library *catalog, historyDir, workerURL string, ar
 		if err != nil {
 			slog.Error("asking the worker about its stations", "error", err)
 		}
+		artists, err := library.uploaders()
+		if err != nil {
+			slog.Error("reading the list of uploads", "error", err)
+		}
+		names := make(map[string]string)
+		for _, a := range artists {
+			names[a.ID] = a.Name
+		}
 		for _, s := range stations {
-			list.Stations = append(list.Stations, listed{s, versionOf(s), statuses[s.ID]})
+			list.Stations = append(list.Stations, listed{s, versionOf(s), names[s.ArtistID], statuses[s.ID]})
 		}
 		reply(w, list)
 	})
@@ -119,6 +129,15 @@ func newHandler(files *store, library *catalog, historyDir, workerURL string, ar
 			return
 		}
 		reply(w, p)
+	})
+
+	api.HandleFunc("GET /api/artists", func(w http.ResponseWriter, r *http.Request) {
+		artists, err := library.uploaders()
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, artists)
 	})
 
 	api.HandleFunc("GET /api/suggest/{field}", func(w http.ResponseWriter, r *http.Request) {

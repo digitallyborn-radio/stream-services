@@ -11,6 +11,7 @@ The audio pipeline for the radio platform: it decides what each station is playi
 ```
 cp .env.example .env                                   # point it at your music
 cp config/stations.example.json config/stations.json   # list your stations
+docker volume create catalog-services_audio            # only if catalog-services has never run here
 docker compose up -d --build
 ```
 
@@ -31,6 +32,7 @@ Then open `http://localhost:8099/hls/<station id>/stream.m3u8` in an HLS player 
 | `tracks_dir` | Folder inside the music library, scanned recursively. `.` is the whole library, and the default for a station with `include` rules |
 | `include` | Optional. Rules for what to play, see below. Without them the station plays the whole folder |
 | `exclude` | Optional. Rules for what to leave out. They win over `include` |
+| `artist_id` | Optional, instead of the three above. The station plays an artist's approved uploads, see [Artist stations](#artist-stations) |
 | `epoch` | When the station's schedule began. Playback position is measured from it |
 | `disabled` | Optional. `true` takes the station off air |
 
@@ -81,6 +83,14 @@ docker compose exec worker catalog check    # what each station would play, and 
 ```
 
 `check` also takes the path of a draft, such as `/config/draft.json` for `config/draft.json`.
+
+### Artist stations
+
+A station with an `artist_id` plays everything that one artist, or their label, uploaded to `catalog-services` and that was approved there. It never plays anything from the music library, and other stations never play uploads. In the admin site, choose the artist under "Music from".
+
+The worker mounts the approved uploads read-only and goes by their list, `tracks.json`, which `catalog-services` keeps. It reads the list every 10 seconds. A track that is muted or loses its approval is off the air within that time, plus the few seconds that players are behind. A track plays only if the list says that its artist or label cleared it directly.
+
+Any change to an artist's list restarts their station, so listeners hear a short gap and its position jumps. A station without approved tracks is off air.
 
 ### Mistakes in the file
 
@@ -144,7 +154,7 @@ The worker records every track that someone hears. The admin site shows it on it
 
 Addresses are never recorded. The gateway has no login, so anyone who can reach it could inflate the numbers.
 
-**Storage.** `history/` is a Docker volume with a file per UTC day, `2026-01-31.jsonl`. Each line is one listener hearing one track: when they tuned in, started and stopped hearing it, when the track itself began and would end, and what is known about the player, and a copy of the station's name and the track's path, title, artist, album, genre, year, ISRC and label. It is a copy because stations and tags change, and what played can't be worked out afterwards. Lines are only added, never changed or removed.
+**Storage.** `history/` is a Docker volume with a file per UTC day, `2026-01-31.jsonl`. Each line is one listener hearing one track: when they tuned in, started and stopped hearing it, when the track itself began and would end, and what is known about the player, and a copy of the station's name and the track's path, title, artist, album, genre, year, ISRC and label. For an upload it has the ID and the rights status at the time instead of a path. It is a copy because stations and tags change, and what played can't be worked out afterwards. Lines are only added, never changed or removed.
 
 A line is written when the track or the listener's visit ends. A deploy saves everything first, but a crash loses the track in progress. **Nothing can recreate this volume**, so don't run `docker compose down -v`. To copy it out:
 

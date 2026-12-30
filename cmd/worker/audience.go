@@ -169,7 +169,9 @@ func (a *audience) save(ctx context.Context) {
 		return
 	}
 	for i := range batch {
-		batch[i].Track.Codes = a.lookUp(ctx, batch[i].Track.Path)
+		if batch[i].Track.Upload == "" { // the files of uploads have no tags
+			batch[i].Track.Codes = a.lookUp(ctx, batch[i].Track.Path)
+		}
 	}
 	if err := history.Append(a.dir, batch); err != nil {
 		slog.Error("saving the listening history, will try again", "entries", len(batch), "error", err)

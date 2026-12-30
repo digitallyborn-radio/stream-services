@@ -15,6 +15,7 @@ Scope comes from Stage 1 in `BETA-ROADMAP.md` (`internal-docs` repo): several st
 - Station list and streams for `listener-web`
 - An admin site for building stations, apart from everything listeners can reach
 - Listening history: which tracks were heard, when and by how many, shown on the admin site
+- Artist stations that play the approved uploads from `catalog-services`, and nothing else
 - An invalid station file leaves the stations as they were, as long as nothing restarts
 
 ## Stage 1, not built yet
@@ -32,4 +33,4 @@ From `CONCEPT.md` §3. Breaking either one costs the platform its access to the 
 
 ## Out of scope for this repo
 
-Artist uploads, the rights catalog and takedowns. Accounts, SoundExchange reporting and statutory-licensed music are outside the beta altogether.
+Artist uploads, the rights catalog and takedowns, which are in `catalog-services`. Accounts, SoundExchange reporting and statutory-licensed music are outside the beta altogether.

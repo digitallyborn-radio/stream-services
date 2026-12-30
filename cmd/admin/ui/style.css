@@ -215,6 +215,7 @@ textarea { min-height: 28rem; font: 0.875rem/1.5 ui-monospace, monospace; white-
 .history .plain { padding-inline: 0; }
 
 .filters, .filters span { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+#station-source { display: block; width: 100%; max-width: none; }
 select {
   min-height: 2.5rem;
   max-width: 14rem;

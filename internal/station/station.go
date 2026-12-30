@@ -22,6 +22,9 @@ type Station struct {
 	// TracksDir is relative to the worker's TRACKS_ROOT. The station plays
 	// everything in it that Include and Exclude let through.
 	TracksDir string `json:"tracks_dir,omitempty"`
+	// ArtistID makes the station play what one artist uploaded and the admin
+	// approved, instead of the library. The ID comes from catalog-services.
+	ArtistID string `json:"artist_id,omitempty"`
 	// Epoch is the instant the station's schedule started. Playback position
 	// is measured from it, so changing it moves the station's position.
 	Epoch time.Time `json:"epoch"`
@@ -79,6 +82,8 @@ func (r Rule) validate() error {
 
 // IDs become directory names and URL segments.
 var validID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+var validArtist = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 // Load returns the enabled stations in file order.
 func Load(path string) ([]Station, error) {
@@ -183,6 +188,15 @@ func (s Station) Validate() error {
 
 // ValidateSelection checks only the fields that decide what the station plays.
 func (s Station) ValidateSelection() error {
+	if s.ArtistID != "" {
+		if !validArtist.MatchString(s.ArtistID) {
+			return fmt.Errorf("artist_id %q isn't an artist's ID", s.ArtistID)
+		}
+		if s.TracksDir != "" || len(s.Include)+len(s.Exclude) > 0 {
+			return errors.New("a station with an artist_id plays all of the artist's approved tracks, so it can't have tracks_dir, include or exclude")
+		}
+		return nil
+	}
 	if !filepath.IsLocal(s.Folder()) {
 		return fmt.Errorf("tracks_dir %q must be a relative path inside the tracks root", s.TracksDir)
 	}

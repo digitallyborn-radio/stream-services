@@ -56,6 +56,8 @@ type Track struct {
 	Genre string
 	// Year is zero if unknown.
 	Year int
+	// Upload is nil for a track from the music library.
+	Upload *Upload
 }
 
 // Scan returns every audio file under dir, with paths relative to it.

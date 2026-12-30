@@ -28,7 +28,8 @@ var errNotScanned = errors.New("the worker hasn't scanned the music library yet,
 
 // catalog answers questions about the library from the worker's last scan.
 type catalog struct {
-	dir string
+	dir     string
+	uploads string // has the approved uploads, see library.Uploads
 
 	mu       sync.Mutex
 	modified time.Time
@@ -112,6 +113,34 @@ func (c *catalog) suggest(field, query, folder string) ([]library.Value, error) 
 	return append([]library.Value{}, found[:min(len(found), suggestions)]...), nil
 }
 
+// uploader is an artist with uploads that may be played.
+type uploader struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Label  string `json:"label,omitempty"`
+	Tracks int    `json:"tracks"`
+}
+
+func (c *catalog) uploaders() ([]uploader, error) {
+	uploads, err := library.Uploads(c.uploads)
+	if err != nil {
+		return nil, err
+	}
+	artists := []uploader{} // never null
+	for _, u := range uploads {
+		i := slices.IndexFunc(artists, func(a uploader) bool { return a.ID == u.ArtistID })
+		if i < 0 {
+			i = len(artists)
+			artists = append(artists, uploader{ID: u.ArtistID, Name: u.Artist, Label: u.Label})
+		}
+		artists[i].Tracks++
+	}
+	slices.SortFunc(artists, func(a, b uploader) int {
+		return cmp.Or(strings.Compare(tag.Simplify(a.Name), tag.Simplify(b.Name)), strings.Compare(a.ID, b.ID))
+	})
+	return artists, nil
+}
+
 type sampled struct {
 	Title  string `json:"title"`
 	Artist string `json:"artist"`
@@ -133,11 +162,23 @@ type preview struct {
 }
 
 func (c *catalog) preview(s station.Station) (preview, error) {
-	all, _, err := c.load()
-	if err != nil {
-		return preview{}, err
+	var all []library.Track
+	if s.ArtistID != "" {
+		uploads, err := library.Uploads(c.uploads)
+		if err != nil {
+			return preview{}, err
+		}
+		for _, u := range library.UploadsBy(s.ArtistID, uploads) {
+			all = append(all, u.Track())
+		}
+	} else {
+		tracks, _, err := c.load()
+		if err != nil {
+			return preview{}, err
+		}
+		all = within(tracks, filepath.Clean(s.Folder()))
 	}
-	found := library.Match(within(all, filepath.Clean(s.Folder())), s)
+	found := library.Match(all, s)
 	artists := library.Values(found.Tracks, func(t library.Track) []string { return []string{tag.MainArtist(t.Artist)} }, tag.Simplify)
 	p := preview{
 		Tracks:     len(found.Tracks),
