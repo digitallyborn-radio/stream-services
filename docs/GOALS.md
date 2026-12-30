@@ -33,4 +33,4 @@ From `CONCEPT.md` §3. Breaking either one costs the platform its access to the 
 
 ## Out of scope for this repo
 
-Artist uploads, the rights catalog and takedowns, which are in `catalog-services`. Accounts, SoundExchange reporting and statutory-licensed music are outside the beta altogether.
+Artist uploads, the rights catalog and takedown requests, which are in `catalog-services`. Taking down music from the library is still done with an `exclude` rule on each station. Accounts, SoundExchange reporting and statutory-licensed music are outside the beta altogether.

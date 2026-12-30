@@ -1121,4 +1121,16 @@ window.addEventListener("hashchange", () => {
   open();
 });
 window.addEventListener("beforeunload", (event) => { if (unsaved()) event.preventDefault(); });
+
+// The menu says how many takedown requests wait for a decision.
+async function countTakedowns() {
+  try {
+    const waiting = await request("GET", "/artists/takedowns/new");
+    document.getElementById("takedowns").textContent = waiting ? `Takedowns (${waiting} new)` : "Takedowns";
+  } catch {
+    // catalog-services isn't running. Everything else here works without it.
+  }
+}
+countTakedowns();
+setInterval(countTakedowns, REFRESH_MS);
 open();
