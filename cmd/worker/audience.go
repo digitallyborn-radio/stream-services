@@ -120,27 +120,13 @@ func (a *audience) current() current {
 	c := current{Listening: make(map[string]int), Performances: append([]history.Performance{}, a.finished...)}
 	for key, l := range a.listeners {
 		c.Performances = append(c.Performances, a.soFar(l))
-		if a.present(l) {
+		// They fetch the playlist about once per segment. After missing a few
+		// they have most likely left.
+		if time.Since(l.last) < 3*a.segment {
 			c.Listening[key.station]++
 		}
 	}
 	return c
-}
-
-// present reports whether a listener is still there. They fetch the playlist
-// about once per segment. After missing a few they have most likely left.
-func (a *audience) present(l *listener) bool { return time.Since(l.last) < 3*a.segment }
-
-// listening reports whether anyone is hearing a station right now.
-func (a *audience) listening(station string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for key, l := range a.listeners {
-		if key.station == station && a.present(l) {
-			return true
-		}
-	}
-	return false
 }
 
 // run saves the history regularly until ctx ends, and then everyone who is

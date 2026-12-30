@@ -55,11 +55,11 @@ func TestManagingAds(t *testing.T) {
 
 	list := func() []listedAd {
 		t.Helper()
-		var list []listedAd
-		if err := json.Unmarshal([]byte(s.want(200, "GET", "/api/ads", "")), &list); err != nil {
+		var report adReport
+		if err := json.Unmarshal([]byte(s.want(200, "GET", "/api/ads", "")), &report); err != nil {
 			t.Fatal(err)
 		}
-		return list
+		return report.Ads
 	}
 	if got := list(); got == nil || len(got) != 0 {
 		t.Errorf("at first: %v", got)
@@ -76,17 +76,32 @@ func TestManagingAds(t *testing.T) {
 	}
 	ad := got[0]
 
-	runs, err := ads.ReadRuns(s.ads.runsFile)
+	runs, err := ads.ReadRuns(filepath.Join(s.history, ads.RunsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plays, err := ads.ReadPlays(filepath.Join(s.history, ads.PlaysFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := range 3 {
-		if err := runs.Add(ads.Run{Ad: ad.Ad.ID, Station: []string{"jazz", "rock"}[i%2], At: time.Now().Add(time.Duration(i) * time.Minute)}); err != nil {
+		run := ads.Run{Ad: ad.Ad.ID, Station: []string{"jazz", "rock"}[i%2], StationName: "Name", At: time.Now().Add(time.Duration(i) * time.Minute)}
+		if err := runs.Add(run); err != nil {
 			t.Fatal(err)
 		}
+		if i < 2 { // the last one is still playing
+			if err := plays.Add(ads.Play{Run: run, Listeners: 4 * i}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		list() // reads the records bit by bit
 	}
-	if got := list()[0]; got.Runs != 3 || got.State != ads.Finished || got.By["jazz"] != 2 || len(got.Latest) != 3 || got.Latest[0].At.Before(got.Latest[2].At) {
-		t.Errorf("after three runs: %+v", got)
+	after := list()[0]
+	if after.State != ads.Finished || after.adTotals != (adTotals{3, 1, 4}) || after.Stations[0].ID != "jazz" || after.Stations[0].adTotals != (adTotals{2, 0, 0}) || after.Stations[0].Name != "Name" {
+		t.Errorf("after three runs: %+v", after)
+	}
+	if l := after.Latest; len(l) != 3 || l[0].Listeners != nil || *l[1].Listeners != 4 || *l[2].Listeners != 0 {
+		t.Errorf("latest: %+v", l)
 	}
 
 	target := "/api/ads/" + ad.Ad.ID + "?was="
@@ -108,9 +123,20 @@ func TestManagingAds(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(s.ads.dir, uploaded.Audio), old, old); err != nil {
 		t.Fatal(err)
 	}
-	newAdStore(s.ads.dir, s.ads.runsFile)
+	newAdStore(s.ads.dir, s.history)
 	if w := s.call("GET", "/api/ads/audio/"+uploaded.Audio, ""); w.Code != 404 {
 		t.Errorf("old audio: %d", w.Code)
+	}
+}
+
+func TestAdTags(t *testing.T) {
+	s := newSite(t)
+	s.want(204, "PUT", "/api/stations/new?was=", `{"id":"new","name":"New","tracks_dir":"x","ad_tags":["Late Night","Local"]}`)
+	s.want(422, "PUT", "/api/stations/more?was=", `{"id":"more","name":"More","tracks_dir":"x","ad_tags":[" "]}`)
+	for query, want := range map[string]string{"": `[{"name":"Late Night"},{"name":"Local"}]`, "late-n": `[{"name":"Late Night"}]`, "x": `[]`} {
+		if got := s.want(200, "GET", "/api/suggest/ad_tags?q="+query, ""); strings.TrimSpace(got) != want {
+			t.Errorf("%q: %s", query, got)
+		}
 	}
 }
 

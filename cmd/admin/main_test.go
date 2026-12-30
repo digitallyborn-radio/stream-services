@@ -35,7 +35,7 @@ type site struct {
 func newSite(t *testing.T) site {
 	dir := t.TempDir()
 	s := site{t, nil, &store{path: filepath.Join(dir, "stations.json"), history: filepath.Join(dir, "history")}, t.TempDir(), nil}
-	s.ads = newAdStore(t.TempDir(), filepath.Join(s.history, "ad-runs.jsonl"))
+	s.ads = newAdStore(t.TempDir(), s.history)
 	s.write(twoStations)
 	if err := os.WriteFile(filepath.Join(dir, "library.json"), []byte(cache), 0o644); err != nil {
 		t.Fatal(err)

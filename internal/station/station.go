@@ -33,6 +33,8 @@ type Station struct {
 	Include []Rule `json:"include,omitempty"`
 	// Exclude leaves out tracks matching any of the rules. It wins over Include.
 	Exclude []Rule `json:"exclude,omitempty"`
+	// AdTags are for choosing the station's ads. Only the admin site shows them.
+	AdTags []string `json:"ad_tags,omitempty"`
 	// Disabled takes a station off air without deleting its entry.
 	Disabled bool `json:"disabled,omitempty"`
 }
@@ -183,7 +185,20 @@ func (s Station) Validate() error {
 	case s.Epoch.IsZero():
 		return errors.New("epoch is required")
 	}
+	if err := ValidateAdTags(s.AdTags); err != nil {
+		return err
+	}
 	return s.ValidateSelection()
+}
+
+// ValidateAdTags checks the ad tags of a station or an ad.
+func ValidateAdTags(tags []string) error {
+	for _, t := range tags {
+		if strings.TrimSpace(t) == "" || len(t) > 50 {
+			return fmt.Errorf("ad tag %q must have 1 to 50 characters", t)
+		}
+	}
+	return nil
 }
 
 // ValidateSelection checks only the fields that decide what the station plays.

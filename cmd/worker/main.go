@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/digitallyborn-radio/stream-services/internal/ads"
 	"github.com/digitallyborn-radio/stream-services/internal/history"
 	"github.com/digitallyborn-radio/stream-services/internal/library"
 	"github.com/digitallyborn-radio/stream-services/internal/schedule"
@@ -63,12 +62,11 @@ func main() {
 		idleAfter:      time.Duration(idleSeconds) * time.Second,
 		channels:       newChannels(),
 	}
-	historyDir := env("HISTORY_DIR", "/history")
-	audience := newAudience(historyDir, w.idleAfter, time.Duration(segmentSeconds)*time.Second,
+	audience := newAudience(env("HISTORY_DIR", "/history"), w.idleAfter, time.Duration(segmentSeconds)*time.Second,
 		func(ctx context.Context, path string) (history.Codes, error) {
 			return library.Codes(ctx, filepath.Join(tracksRoot, path))
 		})
-	w.ads = newAdBreaks(env("ADS_ROOT", "/ads"), filepath.Join(historyDir, ads.RunsFile), audience.listening)
+	w.ads = newAdBreaks(env("ADS_ROOT", "/ads"), audience)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -80,6 +78,7 @@ func main() {
 	}()
 	var saving sync.WaitGroup
 	saving.Go(func() { audience.run(ctx) })
+	saving.Go(func() { w.ads.run(ctx) })
 	w.supervise(ctx, env("STATIONS_FILE", "/config/stations.json"))
 	saving.Wait()
 }
@@ -125,13 +124,17 @@ func (w worker) supervise(ctx context.Context, stationsFile string) {
 
 func (w worker) reconcile(ctx context.Context, stations map[string]running, list []station.Station, uploads []library.Upload) {
 	want := make(map[string]running)
+	tags := make(map[string][]string)
 	for _, s := range list {
+		// Kept apart, so that changing them doesn't restart the station.
+		tags[s.ID], s.AdTags = s.AdTags, nil
 		r := running{station: s}
 		if s.ArtistID != "" {
 			r.uploads = library.UploadsBy(s.ArtistID, uploads)
 		}
 		want[s.ID] = r
 	}
+	w.ads.setTags(tags)
 	for id, r := range stations {
 		if next, ok := want[id]; !ok || !reflect.DeepEqual(next.station, r.station) || !slices.Equal(next.uploads, r.uploads) {
 			w.channels.remove(id)
@@ -160,6 +163,9 @@ func (w worker) run(ctx context.Context, s station.Station, uploads []library.Up
 	log := slog.With("station", s.ID)
 	var timeline *schedule.Timeline
 	var at func(time.Time) history.Airing
+	var clock *adClock
+	var ticking sync.WaitGroup
+	defer ticking.Wait() // run only returns once ctx has ended
 	delay := retryDelay
 	for {
 		started := time.Now()
@@ -167,6 +173,8 @@ func (w worker) run(ctx context.Context, s station.Station, uploads []library.Up
 		if timeline == nil {
 			if timeline, at, err = w.load(ctx, log, s, uploads); err == nil {
 				ch.loaded(at)
+				clock = newAdClock(log, w.ads, s, timeline)
+				ticking.Go(func() { clock.run(ctx) })
 			}
 		}
 		if err == nil {
@@ -175,7 +183,7 @@ func (w worker) run(ctx context.Context, s station.Station, uploads []library.Up
 				return
 			}
 			started = time.Now()
-			err = w.stream(ctx, log, s, timeline, ch)
+			err = w.stream(ctx, log, s, timeline, clock, ch)
 		}
 		if ctx.Err() != nil {
 			return
@@ -272,7 +280,7 @@ func airings(s station.Station, timeline *schedule.Timeline, tracks []library.Tr
 }
 
 // stream returns nil when it stopped because nobody was listening.
-func (w worker) stream(ctx context.Context, log *slog.Logger, s station.Station, timeline *schedule.Timeline, ch *channel) error {
+func (w worker) stream(ctx context.Context, log *slog.Logger, s station.Station, timeline *schedule.Timeline, clock *adClock, ch *channel) error {
 	streamCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	started := time.Now()
@@ -296,7 +304,7 @@ func (w worker) stream(ctx context.Context, log *slog.Logger, s station.Station,
 			ch.ready()
 			log.Info("on air", "after", time.Since(started).Round(time.Millisecond))
 		},
-		Between: func(at time.Time) { w.ads.offer(log, s.ID, timeline, at) },
+		Between: func(at time.Time) { clock.advance(at) },
 	})
 	stop()
 	watcher.Wait()

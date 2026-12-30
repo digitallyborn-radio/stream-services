@@ -14,14 +14,14 @@ const (
 
 // Next returns the ad to play on a station at a moment when a track ends, if
 // one is due. Of several, it is the one that has waited longest for its rate.
-func Next(list []Ad, runs *Runs, station string, at time.Time) (Ad, bool) {
+func Next(list []Ad, runs *Runs, station string, tags []string, at time.Time) (Ad, bool) {
 	if !breakAllowed(runs.On(station), at) {
 		return Ad{}, false
 	}
 	var next Ad
 	most := -1.0
 	for _, a := range list {
-		if a.Paused || !a.On(station) || a.MaxRuns > 0 && runs.Total(a.ID) >= a.MaxRuns {
+		if a.Paused || !a.On(station, tags) || a.MaxRuns > 0 && runs.Total(a.ID) >= a.MaxRuns {
 			continue
 		}
 		if waited, due := a.due(runs, station, at); due && waited > most {
@@ -35,12 +35,12 @@ func breakAllowed(runs []Run, at time.Time) bool {
 	if len(runs) == 0 {
 		return true
 	}
-	last := runs[len(runs)-1].end()
+	last := runs[len(runs)-1].Ends()
 	if !at.Equal(last) {
 		return at.Sub(last) >= minMusic
 	}
 	inBreak := 1
-	for i := len(runs) - 1; i > 0 && runs[i-1].end().Equal(runs[i].At); i-- {
+	for i := len(runs) - 1; i > 0 && runs[i-1].Ends().Equal(runs[i].At); i-- {
 		inBreak++
 	}
 	return inBreak < maxInBreak
@@ -73,6 +73,6 @@ func (a Ad) due(runs *Runs, station string, at time.Time) (waited float64, due b
 		return math.Inf(1), true
 	}
 	since := at.Sub(last)
-	// One late in its slot and the next early would be too close.
-	return float64(since) / float64(slot), last.Before(slotStart) && since >= slot/2
+	// One late in its slot and the next early would be too close, and never twice in a break.
+	return float64(since) / float64(slot), last.Before(slotStart) && since >= max(slot/2, minMusic)
 }

@@ -69,7 +69,7 @@ func play(t *testing.T, list []Ad, runs *Runs, station string, from time.Time, l
 	before := len(runs.On(station))
 	for at := from; at.Before(from.Add(length)); at = at.Add(track) {
 		for {
-			ad, due := Next(list, runs, station, at)
+			ad, due := Next(list, runs, station, nil, at)
 			if !due {
 				break
 			}
@@ -79,7 +79,7 @@ func play(t *testing.T, list []Ad, runs *Runs, station string, from time.Time, l
 			} else if err := runs.Add(run); err != nil {
 				t.Fatal(err)
 			}
-			at = run.end()
+			at = run.Ends()
 		}
 	}
 	return runs.On(station)[before:]
@@ -114,6 +114,7 @@ func TestRunRate(t *testing.T) {
 		{3, PerDay, false, 3, 3},
 		{3, PerDay, true, 3, 3}, // all of them within four hours
 		{2, PerHour, true, 7, 9},
+		{144, PerDay, true, 18, 24}, // as many as breaks allow
 	} {
 		ad := testAd("a")
 		ad.Times, ad.Per = tc.times, tc.per
@@ -148,7 +149,7 @@ func TestTotalIsNeverExceeded(t *testing.T) {
 	}
 	// The same after a restart.
 	again, err := ReadRuns(runs.path)
-	if err != nil || again.Total(a.ID) != 7 || len(again.Of(a.ID)["one"]) != len(runs.On("one")) {
+	if err != nil || again.Total(a.ID) != 7 || len(again.On("one")) != len(runs.On("one")) {
 		t.Fatalf("read back %+v, %v", again, err)
 	}
 	if got := play(t, []Ad{a}, again, "one", start.Add(20*time.Hour), time.Hour, 4*time.Minute); len(got) != 0 {
@@ -167,7 +168,7 @@ func TestBreaksStayShort(t *testing.T) {
 	inBreak, count := 1, map[string]int{got[0].Ad: 1}
 	for i := 1; i < len(got); i++ {
 		count[got[i].Ad]++
-		if gap := got[i].At.Sub(got[i-1].end()); gap == 0 {
+		if gap := got[i].At.Sub(got[i-1].Ends()); gap == 0 {
 			inBreak++
 		} else if inBreak = 1; gap < minMusic {
 			t.Errorf("only %v of music between breaks", gap)
@@ -187,11 +188,20 @@ func TestStationsAreRespected(t *testing.T) {
 	ad := testAd("a")
 	ad.AllStations, ad.Stations = false, []string{"one"}
 	at := newYork(t, "2026-03-03 00:00")
-	if _, due := Next([]Ad{ad}, noRuns(t), "two", at); due {
+	if _, due := Next([]Ad{ad}, noRuns(t), "two", []string{"Rock"}, at); due {
 		t.Error("ran on a station it isn't for")
 	}
-	if _, due := Next([]Ad{ad}, noRuns(t), "one", at); !due {
+	if _, due := Next([]Ad{ad}, noRuns(t), "one", nil, at); !due {
 		t.Error("didn't run on its station")
+	}
+	ad.Stations, ad.Tags = nil, []string{"hip hop", "Late night"}
+	for _, tc := range []struct {
+		tags []string
+		want bool
+	}{{nil, false}, {[]string{"Rock"}, false}, {[]string{"Rock", "Hip-Hop"}, true}} {
+		if _, due := Next([]Ad{ad}, noRuns(t), "two", tc.tags, at); due != tc.want {
+			t.Errorf("on a station tagged %v: %v", tc.tags, due)
+		}
 	}
 }
 

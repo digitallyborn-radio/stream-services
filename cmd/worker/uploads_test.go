@@ -25,7 +25,7 @@ func TestArtistStationFollowsTheList(t *testing.T) {
 		upload := func(id, rights string) string {
 			return `{"id":"00000000-0000-4000-8000-00000000000` + id + `","artist_id":"` + duo + `","artist":"Duo","label":"Good Records","title":"Song ` + id + `","duration_ms":60000,"rights":"` + rights + `"}`
 		}
-		w := worker{uploadsRoot: dir, hlsRoot: t.TempDir(), segmentSeconds: 6, idleAfter: idleAfter, channels: newChannels(), ads: newAdBreaks(dir, filepath.Join(dir, "runs"), nil)}
+		w := worker{uploadsRoot: dir, hlsRoot: t.TempDir(), segmentSeconds: 6, idleAfter: idleAfter, channels: newChannels(), ads: newAdBreaks(dir, testAudience(t))}
 		file := filepath.Join(dir, "stations.json")
 		go w.supervise(t.Context(), file)
 

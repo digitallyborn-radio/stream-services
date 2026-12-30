@@ -141,6 +141,19 @@ func newHandler(files *store, library *catalog, spots *adStore, historyDir, work
 		reply(w, artists)
 	})
 
+	api.HandleFunc("GET /api/suggest/ad_tags", func(w http.ResponseWriter, r *http.Request) {
+		var stations []station.Station
+		if raw, err := files.read(); err == nil {
+			stations, _ = station.Parse(raw) // the page reports a mistake in the file
+		}
+		tags, err := spots.suggestTags(stations, r.URL.Query().Get("q"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, tags)
+	})
+
 	api.HandleFunc("GET /api/suggest/{field}", func(w http.ResponseWriter, r *http.Request) {
 		folder := filepath.Clean(cmp.Or(r.URL.Query().Get("folder"), "."))
 		values, err := library.suggest(r.PathValue("field"), r.URL.Query().Get("q"), folder)

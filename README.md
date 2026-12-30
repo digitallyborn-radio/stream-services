@@ -33,6 +33,7 @@ Then open `http://localhost:8099/hls/<station id>/stream.m3u8` in an HLS player 
 | `include` | Optional. Rules for what to play, see below. Without them the station plays the whole folder |
 | `exclude` | Optional. Rules for what to leave out. They win over `include` |
 | `artist_id` | Optional, instead of the three above. The station plays an artist's approved uploads, see [Artist stations](#artist-stations) |
+| `ad_tags` | Optional. Words for choosing the station's ads, see [Ads](#ads) |
 | `epoch` | When the station's schedule began. Playback position is measured from it |
 | `disabled` | Optional. `true` takes the station off air |
 
@@ -141,17 +142,23 @@ Ads are uploaded and scheduled on the admin site's Ads page. They play between t
 
 | Setting | Meaning |
 |---|---|
-| Stations | Some stations, or all, including ones added later |
+| Stations | Some stations, every station with one of the chosen ad tags, or all, including ones added later |
 | When it runs | First and last day, days of the week, and a part of the day, in the time zone of whoever created the ad |
 | Run rate | Up to so many runs per hour (at most 6) or per day, on each station, spread evenly |
 | Total runs | The ad stops after that many, on all stations together |
 
-- **What counts as a run:** the ad going out once on one station while at least one person is listening there. Stations without listeners play no ads.
+- **What counts as a run:** the ad going out once on one station. Like the music, ads keep to the schedule when nobody is listening, and those runs count towards the total too.
+- **Ad tags** are free text on a station (`ad_tags` in `stations.json`). Differences in case, spacing and punctuation don't matter. Changing them doesn't restart the station.
 - **Limits:** at most two ads in a row, and at least 10 minutes of music between breaks. If more are due, the one that has waited longest for its rate goes first. The limits are constants in `internal/ads/pick.go`.
 - **Changes** to an ad take effect the next time a track ends. They don't restart any station.
 - **Audio** is converted to FLAC on upload, so that its length is exact. It isn't made louder or quieter.
 
-The `ads` volume has the audio and the list, `ads.json`. The worker records every run in `ad-runs.jsonl` in the `history` volume, before the ad plays. Without that record, totals would start again at zero and stations would jump to another position. In the listening history, an entry with an `ad` is an ad. It counts as listening time but not as a track.
+The `ads` volume has the audio and the list, `ads.json`.
+
+**Records.** Two files in the `history` volume, which only grow:
+
+- `ad-plays.jsonl` is the telemetry: one line for each run with the ad, the station, when it played and how many listeners heard at least a part of it. A listener is a tune-in, as in [Listening history](#listening-history). A line is written about a minute and a half after the ad ends, when nobody can still be hearing it. Times are those of the station's schedule, which listeners are some 20 seconds behind.
+- `ad-runs.jsonl` has every run before it plays. Without it, totals would start again at zero and stations would jump to another position. In the listening history, an entry with an `ad` is an ad. It counts as listening time but not as a track.
 
 ## Listening history
 

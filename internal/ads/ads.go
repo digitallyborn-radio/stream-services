@@ -15,6 +15,9 @@ import (
 	"strings"
 	"time"
 	_ "time/tzdata" // the images have no time zones of their own
+
+	"github.com/digitallyborn-radio/stream-services/internal/station"
+	"github.com/digitallyborn-radio/stream-services/internal/tag"
 )
 
 // ListFile is the list of ads, in the same folder as their audio.
@@ -38,9 +41,11 @@ type Ad struct {
 	Audio      string `json:"audio"`
 	DurationMS int64  `json:"duration_ms"`
 
-	// AllStations includes stations added later. Otherwise it runs on Stations.
+	// AllStations includes stations added later. Otherwise it runs on Stations,
+	// and on every station that has at least one of Tags as an ad tag.
 	AllStations bool     `json:"all_stations,omitempty"`
 	Stations    []string `json:"stations,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
 
 	// The ad runs on the days from FromDate to ToDate, both inclusive and like
 	// 2026-01-31. Either can be empty.
@@ -93,9 +98,9 @@ func (a Ad) Validate() error {
 		return errors.New("the ad needs an audio file")
 	case a.DurationMS <= 0 || a.Duration() > MaxDuration:
 		return fmt.Errorf("an ad can't be longer than %v", MaxDuration)
-	case !a.AllStations && len(a.Stations) == 0:
-		return errors.New("choose at least one station")
-	case a.AllStations && len(a.Stations) > 0:
+	case !a.AllStations && len(a.Stations)+len(a.Tags) == 0:
+		return errors.New("choose at least one station or ad tag")
+	case a.AllStations && len(a.Stations)+len(a.Tags) > 0:
 		return errors.New("an ad runs either on all stations or on some")
 	case a.MaxRuns < 0:
 		return errors.New("the total number of runs can't be negative")
@@ -103,6 +108,9 @@ func (a Ad) Validate() error {
 		return errors.New("the run rate has to be per hour or per day")
 	case a.Times < 1, a.Per == PerHour && a.Times > MaxPerHour, a.Per == PerDay && a.Times > maxPerDay:
 		return fmt.Errorf("an ad can run 1 to %d times per hour, or 1 to %d times per day", MaxPerHour, maxPerDay)
+	}
+	if err := station.ValidateAdTags(a.Tags); err != nil {
+		return err
 	}
 	if a.Zone == "" {
 		return errors.New("the ad needs a time zone")
@@ -139,8 +147,13 @@ func (a Ad) Validate() error {
 
 const clockTime = "15:04"
 
-// On reports whether the ad is meant for a station.
-func (a Ad) On(station string) bool { return a.AllStations || slices.Contains(a.Stations, station) }
+// On reports whether the ad is meant for a station with these ad tags.
+// Differences in case, spacing and punctuation are ignored.
+func (a Ad) On(station string, tags []string) bool {
+	return a.AllStations || slices.Contains(a.Stations, station) || slices.ContainsFunc(tags, func(t string) bool {
+		return slices.ContainsFunc(a.Tags, func(wanted string) bool { return tag.Simplify(wanted) == tag.Simplify(t) })
+	})
+}
 
 // window returns the stretch of time in which the ad may run that now is in. It
 // is a day, or the chosen part of one.

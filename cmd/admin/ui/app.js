@@ -163,7 +163,7 @@ function suggestions(input, field, folder, choose) {
         "aria-selected": "false",
         // Before the input loses its focus, which would close the list.
         onmousedown: (event) => { event.preventDefault(); close(); choose(v.name); },
-      }, el("span", {}, v.name), el("span", { className: "small muted" }, number(v.tracks)))));
+      }, el("span", {}, v.name), v.tracks ? el("span", { className: "small muted" }, number(v.tracks)) : null)));
       list.hidden = values.length === 0;
       input.setAttribute("aria-expanded", String(!list.hidden));
     }, SUGGEST_DELAY_MS);
@@ -188,8 +188,9 @@ function suggestions(input, field, folder, choose) {
   return list;
 }
 
-// chips edits a list of names, such as the genres in a rule.
-function chips(rule, field, folder, changed) {
+// chips edits a list of names, such as the genres in a rule. Suggestions are
+// for the field named source.
+function chips(rule, field, folder, changed, { label = fieldNames[field], source = field } = {}) {
   const box = el("div", { className: "chips" });
   const input = el("input", { id: `field-${nextID++}` });
   const add = (name) => {
@@ -207,7 +208,7 @@ function chips(rule, field, folder, changed) {
     changed();
     input.focus();
   };
-  const list = suggestions(input, field, folder, add);
+  const list = suggestions(input, source, folder, add);
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
@@ -225,7 +226,7 @@ function chips(rule, field, folder, changed) {
   };
   box.append(input, list);
   draw();
-  return el("div", { className: "row" }, el("label", { htmlFor: input.id }, fieldNames[field]), box);
+  return el("div", { className: "row" }, el("label", { htmlFor: input.id }, label), box);
 }
 
 function years(rule, changed) {
@@ -453,6 +454,9 @@ async function stationPage(signal, id) {
     sources.length ? el("div", { className: "field" }, el("label", { htmlFor: "station-source" }, "Music from"), sourceInput,
       el("p", { className: "small muted" }, "A station with an artist's uploads plays all of their approved tracks, and nothing else.")) : null,
     fromLibrary,
+    el("div", { className: "field ad-tags" },
+      chips(station, "ad_tags", () => ".", changed, { label: "Ad tags" }),
+      el("p", { className: "small muted" }, "Any words you like, such as Local or Late night. An ad can be set to run on every station with a tag. Listeners don't see them.")),
     el("label", { className: "check" }, el("input", {
       type: "checkbox", checked: !station.disabled,
       onchange: (event) => {
@@ -462,7 +466,7 @@ async function stationPage(signal, id) {
       },
     }), "Available to listeners"),
     problem,
-    id && !station.disabled ? el("p", { className: "small muted" }, "Saving restarts the station, so anyone listening hears a short gap. Changing the rules also moves it to a different track.") : null,
+    id && !station.disabled ? el("p", { className: "small muted" }, "Saving restarts the station, so anyone listening hears a short gap. Changing the rules also moves it to a different track. Changing only the ad tags does neither.") : null,
     el("div", { className: "actions" }, save, el("a", { className: "button", href: "#/" }, "Cancel"),
       id ? el("button", {
         type: "button", className: "delete",
@@ -814,23 +818,37 @@ function describeSchedule(ad) {
   return parts.join(" · ") || "Any time";
 }
 
+// sameTag tells whether two ad tags count as the same, as the worker does.
+const tagKey = (name) => {
+  const plain = name.trim().toLowerCase();
+  return plain.replace(/^the /, "").replace(/[^\p{L}\p{M}\p{Nd}]/gu, "") || plain;
+};
+const sameTag = (a, b) => tagKey(a) === tagKey(b);
+
+const heardBy = ({ listeners }) => (listeners === undefined ? "Not counted yet" : number(listeners));
+
 const runsOf = ({ ad, runs }) => (ad.max_runs ? `${number(runs)} of ${plural(ad.max_runs, "run")}` : plural(runs, "run"));
 
 async function adsPage(signal) {
   const box = el("div");
   const draw = async () => {
-    const [list, { stations }] = await Promise.all([request("GET", "api/ads", null, signal), request("GET", "api/stations", null, signal)]);
+    const [{ ads: list, latest }, { stations }] = await Promise.all([request("GET", "api/ads", null, signal), request("GET", "api/stations", null, signal)]);
     const names = new Map(stations.map((s) => [s.station.id, s.station.name]));
     if (box.contains(document.activeElement)) return;
-    box.replaceChildren(list.length ? el("ul", { className: "stations" }, ...list.map((listed) => {
+    box.replaceChildren(...[list.length ? el("ul", { className: "stations" }, ...list.map((listed) => {
       const { ad, state } = listed;
-      const where = ad.all_stations ? "All stations" : ad.stations.map((id) => names.get(id) ?? `${id} (deleted)`).join(", ");
+      const where = ad.all_stations ? "All stations" : [
+        ...(ad.stations ?? []).map((id) => names.get(id) ?? `${id} (deleted)`),
+        ...(ad.tags ?? []).map((name) => `Tagged ${name}`)].join(", ");
       return el("li", {}, el("a", { href: `#/ad/${ad.id}` },
         el("strong", {}, ad.name),
         el("span", { className: "plays small muted" }, `${where} · ${describeSchedule(ad)}`, el("br"),
           `Up to ${ad.times} per ${ad.per} on each station · ${seconds(ad.duration_ms)}`),
-        el("span", { className: "small ad-state" }, stateNames[state], el("br"), el("span", { className: "muted" }, runsOf(listed)))));
-    })) : el("p", {}, "There are no ads yet."));
+        el("span", { className: "small ad-state" }, stateNames[state], el("br"), el("span", { className: "muted" }, runsOf(listed), el("br"), `${number(listed.heard)} heard`))));
+    })) : el("p", {}, "There are no ads yet."),
+    latest.length ? el("section", { className: "plays-table" }, el("h2", {}, "Latest plays"),
+      table([text("Played"), text("Ad"), text("Station"), amount("Listeners")],
+        latest.map((run) => [moment(run.at), run.name, names.get(run.station) ?? run.station_name, heardBy(run)]))) : null].filter(Boolean));
   };
   await draw();
   page.replaceChildren(
@@ -838,14 +856,15 @@ async function adsPage(signal) {
     box,
     el("details", { className: "counting small" }, el("summary", {}, "How ads are played and counted"),
       el("p", {}, "Ads play between tracks, never over one. The music waits and then goes on with the next track. Listeners see “Advertisement”, not the ad's name."),
-      el("p", {}, "A run is an ad going out once on one station while at least one person is listening there. A station without listeners plays no ads, so it uses up no runs."),
+      el("p", {}, "A run is an ad going out once on one station. Stations keep to their schedule when nobody is listening, and so do their ads, so runs that nobody hears count towards the total too."),
+      el("p", {}, "Listeners are the tune-ins that heard at least a part of the ad. They are counted about a minute and a half after it ends. The times are when the station played it, and listeners hear it some 20 seconds later."),
       el("p", {}, "At most two ads play in a row, with at least 10 minutes of music before the next. If more are due, the one that has waited longest goes first, so with many ads on a station each runs less often than its rate.")));
   const timer = setInterval(() => draw().catch(() => {}), REFRESH_MS);
   signal.addEventListener("abort", () => clearInterval(timer));
 }
 
 async function adPage(signal, id) {
-  const [list, { stations }] = await Promise.all([request("GET", "api/ads", null, signal), request("GET", "api/stations", null, signal)]);
+  const [{ ads: list }, { stations }] = await Promise.all([request("GET", "api/ads", null, signal), request("GET", "api/stations", null, signal)]);
   const listed = list.find((l) => l.ad.id === id);
   if (id && !listed) {
     page.replaceChildren(warning(el("p", {}, "There is no such ad. ", el("a", { href: "#/ads" }, "See all ads"))));
@@ -862,7 +881,7 @@ async function adPage(signal, id) {
   const problem = el("div");
   const save = el("button", { type: "submit", className: "primary" }, id ? "Save changes" : "Create ad");
   const changed = () => {
-    save.disabled = uploading || !ad.name.trim() || !ad.audio || !(ad.all_stations || ad.stations?.length) || !ad.times || (id && !unsaved());
+    save.disabled = uploading || !ad.name.trim() || !ad.audio || !(ad.all_stations || ad.stations?.length || ad.tags?.length) || !ad.times || (id && !unsaved());
   };
   // set changes a field, and leaves it out if it is empty.
   const set = (field, value) => {
@@ -920,18 +939,37 @@ async function adPage(signal, id) {
       changed();
     },
   })));
+  // Says which stations the tags stand for at the moment.
+  const tagged = el("p", { className: "small muted", "aria-live": "polite" });
+  const showTagged = () => {
+    const on = stations.filter((s) => s.station.ad_tags?.some((name) => ad.tags?.some((wanted) => sameTag(name, wanted))));
+    tagged.textContent = !ad.tags?.length ? "The ad also runs on every station with at least one of these tags. Stations get their tags on their own page."
+      : on.length ? `Stations with these tags now: ${on.map((s) => s.station.name).join(", ")}.` : "No station has any of these tags yet.";
+  };
+  const byTag = el("div", { className: "ad-tags" });
+  const drawTags = () => {
+    byTag.replaceChildren(chips(ad, "tags", () => ".", () => { showTagged(); changed(); }, { label: "Ad tags", source: "ad_tags" }), tagged);
+    byTag.hidden = Boolean(ad.all_stations);
+    showTagged();
+  };
+  drawTags();
   let picked = ad.stations ?? [];
+  let pickedTags = ad.tags;
   const all = check("All stations, also ones added later", {
     checked: Boolean(ad.all_stations),
     onchange: (event) => {
       if (event.target.checked) {
         picked = ad.stations ?? [];
+        pickedTags = ad.tags;
         delete ad.stations;
+        delete ad.tags;
         ad.all_stations = true;
       } else {
         delete ad.all_stations;
         ad.stations = picked;
+        if (pickedTags) ad.tags = pickedTags;
       }
+      drawTags();
       some.hidden = event.target.checked;
       changed();
     },
@@ -986,7 +1024,7 @@ async function adPage(signal, id) {
     field("Name", name, "Only shown on this site. Listeners see “Advertisement”."),
     field("Audio", file, "From 1 second to 2 minutes long."),
     sound,
-    group("Stations", all, some),
+    group("Stations", all, some, byTag),
     group("When it runs",
       el("div", { className: "pair" }, field("First day", picker("date", "from_date")), field("Last day", picker("date", "to_date"))),
       days,
@@ -1014,18 +1052,20 @@ async function adPage(signal, id) {
       }, "Delete ad") : null));
 
   const names = new Map(known);
-  const byStation = Object.entries(listed?.by_station ?? {}).sort(([, a], [, b]) => b - a);
   page.replaceChildren(
     el("div", { className: "title" }, el("h1", {}, id ? listed.ad.name : "New ad")),
     el("div", { className: "builder" }, form, el("aside", { className: "preview", "aria-label": "Runs" }, el("h2", {}, "Runs"),
       ...(listed ? [
         el("p", { className: "count" }, runsOf(listed)),
         el("p", { className: "muted" }, stateNames[listed.state]),
-        ...(byStation.length ? [
+        ...(listed.runs ? [
+          el("p", {}, `${number(listed.heard)} of them heard by someone, ${plural(listed.listeners, "listener")} in all`),
           el("h3", {}, "By station"),
-          el("ul", { className: "top" }, ...byStation.map(([key, runs]) => el("li", {}, el("span", {}, names.get(key) ?? key), el("span", {}, number(runs))))),
+          table([text("Station"), amount("Runs"), amount("Heard"), amount("Listeners")],
+            listed.by_station.map((on) => [names.get(on.id) ?? on.name, number(on.runs), number(on.heard), number(on.listeners)])),
           el("h3", {}, "Latest"),
-          el("ul", {}, ...listed.latest.map((run) => el("li", {}, moment(run.at), el("br"), el("span", { className: "muted" }, names.get(run.station) ?? run.station)))),
+          table([text("Played"), amount("Listeners")],
+            listed.latest.map((run) => [twoLines(moment(run.at), names.get(run.station) ?? run.station_name), heardBy(run)])),
         ] : [])] : [el("p", { className: "muted" }, "They appear here once the ad has played.")]))));
   changed();
   if (!id) name.focus();

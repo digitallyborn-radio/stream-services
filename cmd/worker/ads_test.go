@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http/httptest"
 	"os"
@@ -16,22 +15,20 @@ import (
 	"github.com/digitallyborn-radio/stream-services/internal/station"
 )
 
-func TestAdsRunOnlyForListeners(t *testing.T) {
+// Ads play on schedule whoever is listening, and it is recorded how many were.
+func TestAdsAndTheirListeners(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		id := strings.Repeat("a", 26)
-		dir, record := t.TempDir(), filepath.Join(t.TempDir(), ads.RunsFile)
-		write := func(name string, body []byte) {
-			t.Helper()
+		dir := t.TempDir()
+		raw, err := ads.Format([]ads.Ad{{ID: id, Name: "Secret client", Audio: id + ".flac", DurationMS: 30_000, Tags: []string{"Tones"}, Zone: "UTC", Times: 2, Per: ads.PerHour, MaxRuns: 2}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string][]byte{ads.ListFile: raw, id + ".flac": nil} {
 			if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
-		raw, err := ads.Format([]ads.Ad{{ID: id, Name: "Secret client", Audio: id + ".flac", DurationMS: 30_000, AllStations: true, Zone: "UTC", Times: 4, Per: ads.PerHour, MaxRuns: 1}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(ads.ListFile, raw)
-
 		playlist, err := schedule.New("one", []schedule.Track{{Path: "a", Duration: 100 * time.Second}})
 		if err != nil {
 			t.Fatal(err)
@@ -39,54 +36,105 @@ func TestAdsRunOnlyForListeners(t *testing.T) {
 		epoch := time.Now()
 		s := station.Station{ID: "one", Name: "One", Epoch: epoch}
 		a := testAudience(t)
-		breaks := newAdBreaks(dir, record, a.listening)
-		timeline := schedule.NewTimeline(playlist, epoch, breaks.inserts("one"))
+		breaks := newAdBreaks(dir, a)
+		timeline := schedule.NewTimeline(playlist, epoch, nil)
 		all := newChannels()
 		ch := all.add("one", t.TempDir())
 		ch.loaded(airings(s, timeline, nil, 6))
 		ch.setAvailable(true)
-		log := slog.New(slog.DiscardHandler)
-		end := epoch.Add(100 * time.Second)
-		time.Sleep(99 * time.Second) // offers come slightly early
+		clock := newAdClock(slog.New(slog.DiscardHandler), breaks, s, timeline)
+		go clock.run(t.Context())
 
-		breaks.offer(log, "one", timeline, end)
-		if timeline.At(end).Ad != "" {
-			t.Fatal("ran without listeners")
+		time.Sleep(101 * time.Second)
+		if timeline.At(time.Now()).Ad != "" {
+			t.Fatal("ran on a station without its tag")
 		}
-		a.heard("one", "me", ch, phone)
-		breaks.offer(log, "one", timeline, end)
-		if timeline.At(end).Ad != "" {
-			t.Fatal("ran without audio")
+		breaks.setTags(map[string][]string{"one": {"Rock", "tones"}})
+		time.Sleep(100 * time.Second) // nobody is listening
+		first := timeline.At(time.Now())
+		if first.Ad != id || !first.Start.Equal(epoch.Add(200*time.Second)) {
+			t.Fatalf("got %+v", first)
 		}
-		write(id+".flac", nil)
-		breaks.offer(log, "one", timeline, end)
-		breaks.offer(log, "one", timeline, end.Add(30*time.Second)) // it has had its one run
-		if item := timeline.At(end); item.Ad != id || timeline.At(item.End).Ad != "" {
-			t.Fatalf("got %+v, then %+v", item, timeline.At(item.End))
-		}
+		// The encoder asks slightly early. That mustn't add another.
+		clock.advance(first.End.Add(-time.Millisecond))
 
-		// Listeners hear it 18 seconds later, and don't learn its name.
+		for len(breaks.runs.On("one")) < 2 {
+			time.Sleep(time.Second)
+		}
+		second := timeline.At(time.Now())
+		// Listeners hear it 18 seconds later. One leaves before, one during and
+		// one after it.
+		go listenFor(a, ch, "before", 5*time.Second)
+		go listenFor(a, ch, "during", 25*time.Second)
+		go listenFor(a, ch, "after", 3*time.Minute)
 		time.Sleep(20 * time.Second)
 		w := httptest.NewRecorder()
 		all.handler(a).ServeHTTP(w, httptest.NewRequest("GET", "/status", nil))
 		if body := w.Body.String(); !strings.Contains(body, `"title":"Advertisement"`) || strings.Contains(body, "Secret") {
 			t.Errorf("listeners would see %s", body)
 		}
-		a.heard("one", "me", ch, phone)
-		time.Sleep(6 * time.Second)
-		a.sweep(true)
-		got := a.saved(t)
-		if len(got) != 2 || got[1].Track.Ad != id || got[1].Track.Title != "Secret client" || got[1].Track.ISRC != "" || got[1].TrackEnds.Sub(got[1].TrackStarted) != 30*time.Second {
-			raw, _ := json.Marshal(got)
-			t.Errorf("history: %s", raw)
+		if err := breaks.tally(time.Now()); err != nil {
+			t.Fatal(err)
 		}
+		if _, known := breaks.plays.Of(breaks.runs.On("one")[1]); known {
+			t.Error("counted while it was playing")
+		}
+		time.Sleep(4 * time.Minute)
+		a.sweep(true)
+		saved := a.saved(t)
 
-		// A restarted worker is at the same point.
-		again := schedule.NewTimeline(playlist, epoch, newAdBreaks(dir, record, a.listening).inserts("one"))
-		for _, after := range []time.Duration{0, 110 * time.Second, 10 * time.Hour} {
-			if at := epoch.Add(after); again.At(at) != timeline.At(at) {
-				t.Errorf("after %v: %+v, want %+v", after, again.At(at), timeline.At(at))
+		// A worker that restarted before counting does it now, from the history.
+		again := newAdBreaks(dir, &audience{dir: a.dir, idleAfter: a.idleAfter, segment: a.segment})
+		for _, b := range []*adBreaks{again, breaks} {
+			if len(b.pending) == 0 {
+				t.Fatal("nothing left to count")
+			}
+			if err := b.tally(time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			runs := b.runs.On("one")
+			if len(runs) != 2 || len(b.pending) != 0 {
+				t.Fatalf("%d runs, %d left to count", len(runs), len(b.pending))
+			}
+			for i, want := range []int{0, 2} {
+				if got, known := b.plays.Of(runs[i]); !known || got != want {
+					t.Errorf("run %d had %d listeners, want %d", i, got, want)
+				}
 			}
 		}
+		heard := 0
+		for _, p := range saved {
+			if p.Track.Ad == id && p.Track.Title == "Secret client" && p.Track.ISRC == "" {
+				heard++
+			}
+		}
+		if heard != 2 {
+			t.Errorf("%d ads in the listening history", heard)
+		}
+
+		// It is also at the same point.
+		restarted := schedule.NewTimeline(playlist, epoch, again.inserts("one"))
+		for _, at := range []time.Time{epoch, first.Start, second.End, epoch.Add(10 * time.Hour)} {
+			if got, want := restarted.At(at), timeline.At(at); got != want {
+				t.Errorf("at %v: %+v, want %+v", at, got, want)
+			}
+		}
+	})
+}
+
+func TestChangingAdTagsDoesNotRestartAStation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		w := worker{uploadsRoot: dir, tracksRoot: dir, hlsRoot: t.TempDir(), segmentSeconds: 6, idleAfter: idleAfter, channels: newChannels(), ads: newAdBreaks(dir, testAudience(t))}
+		s := station.Station{ID: "duo", Name: "Duo", ArtistID: duo, Epoch: time.Now()}
+		stations := make(map[string]running)
+		w.reconcile(t.Context(), stations, []station.Station{s}, nil)
+		before, _ := w.channels.get("duo")
+		s.AdTags = []string{"Local"}
+		w.reconcile(t.Context(), stations, []station.Station{s}, nil)
+		if after, _ := w.channels.get("duo"); after != before || w.ads.tags["duo"][0] != "Local" {
+			t.Errorf("restarted: %v, tags %v", after != before, w.ads.tags)
+		}
+		w.reconcile(t.Context(), stations, nil, nil)
 	})
 }

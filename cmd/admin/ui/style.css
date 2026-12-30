@@ -158,7 +158,11 @@ fieldset > :last-child { margin-bottom: 0; }
 audio { display: block; width: 100%; }
 form > [aria-live] { margin-bottom: 1.5rem; }
 .ad-state { text-align: right; }
-.stations + *, div:has(> .stations) + .counting { margin-top: 1.5rem; }
+.plays-table { margin: 2rem 0; }
+.preview table { font-size: 0.875rem; }
+.preview th:first-child, .preview td:first-child { min-width: 0; }
+.ad-tags .row { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; margin-top: 0.75rem; }
+.ad-tags .row > label { font-weight: 600; font-size: 0.9rem; }
 
 .rules { margin: 0 0 2rem; }
 .rule {

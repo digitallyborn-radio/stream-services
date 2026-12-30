@@ -13,9 +13,9 @@ type Value struct {
 	Key string `json:"-"`
 }
 
-// Values counts the names that namesOf finds in tracks, commonest first.
+// Values counts the names that namesOf finds in tracks, or anything else, commonest first.
 // Spellings with the same key are counted together under the commonest one.
-func Values(tracks []Track, namesOf func(Track) []string, key func(string) string) []Value {
+func Values[T any](tracks []T, namesOf func(T) []string, key func(string) string) []Value {
 	type tally struct {
 		tracks    int
 		spellings map[string]int

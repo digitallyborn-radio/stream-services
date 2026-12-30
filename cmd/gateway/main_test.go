@@ -25,7 +25,7 @@ func TestGateway(t *testing.T) {
 		return full
 	}
 	config := write("stations.json", `{"stations":[
-		{"id":"live","name":"Live","tracks_dir":"secret-dir","epoch":"2026-01-01T00:00:00Z"},
+		{"id":"live","name":"Live","tracks_dir":"secret-dir","ad_tags":["secret-tag"],"epoch":"2026-01-01T00:00:00Z"},
 		{"id":"stopped","name":"Stopped","tracks_dir":"b","epoch":"2026-01-01T00:00:00Z"},
 		{"id":"off","name":"Off","tracks_dir":"c","epoch":"2026-01-01T00:00:00Z","disabled":true}]}`)
 	write("hls/live/stream.m3u8", "#EXTM3U")
